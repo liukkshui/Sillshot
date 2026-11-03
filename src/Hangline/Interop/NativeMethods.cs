@@ -10,6 +10,13 @@ internal static class NativeMethods
 
     public const int WM_HOTKEY = 0x0312;
 
+    // 分层窗口默认按像素 alpha 命中；条子只有相框该吃鼠标，其余回 HTTRANSPARENT。
+    public const int WM_NCHITTEST = 0x0084;
+    public const int WM_MOUSEACTIVATE = 0x0021;
+    public const int HTTRANSPARENT = -1;
+    public const int HTCLIENT = 1;
+    public const int MA_NOACTIVATE = 3;
+
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
 

@@ -2,6 +2,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using Hangline.Capture;
+using Hangline.Core;
 using Hangline.Diagnostics;
 using Hangline.Edge;
 using Hangline.Hotkey;
@@ -17,6 +18,7 @@ public partial class App : Application
     private Mutex? _mutex;
     private TrayIcon? _tray;
     private HotkeyService? _hotkeys;
+    private ShotStore? _store;
     private LineWindow? _line;
     private readonly List<EdgeHotspot> _hotspots = new();
     private bool _capturing;
@@ -43,7 +45,14 @@ public partial class App : Application
 
         // 主屏先建一条；Task 11 的 ScreenManager 接管多屏。
         var primary = Forms.Screen.PrimaryScreen ?? Forms.Screen.AllScreens[0];
-        var line = new LineWindow(primary);
+        // Task 12 才把这三项搬进设置文件；现在按计划写死。
+        var store = new ShotStore(
+            maxShots: 20,
+            ttl: TimeSpan.FromMinutes(30),
+            memoryBudgetBytes: 256L * 1024 * 1024,
+            clock: new SystemClock());
+        _store = store;
+        var line = new LineWindow(primary, store);
         _line = line;
         _tray.ToggleLineRequested += () =>
         {
@@ -79,8 +88,7 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果。
-    /// 现在只写日志；Task 7 把结果塞进队列。
+    /// 热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。
     /// </summary>
     private void StartCapture()
     {
@@ -109,8 +117,25 @@ public partial class App : Application
             var scale = Dpi.ScaleAt(x + image.PixelWidth / 2, y + image.PixelHeight / 2);
             var overlay = new CaptureOverlay(image, x, y, scale);
             var shot = overlay.ShowDialogAndCapture();
-            if (shot is null) Log.Info("截图取消");
-            else Log.Info($"截图完成 {shot.PixelWidth}x{shot.PixelHeight}");
+            if (shot is null)
+            {
+                Log.Info("截图取消");
+            }
+            else
+            {
+                Log.Info($"截图完成 {shot.PixelWidth}x{shot.PixelHeight}");
+                var added = _store!.Add(shot);
+                // Add 可能当场被挤掉（钉住的图占满上限/超预算）：诚实回报，别假装挂上了。
+                if (!_store.Shots.Contains(added))
+                {
+                    Log.Error($"截图未入架：{shot.PixelWidth}x{shot.PixelHeight} 被上限/内存预算当场淘汰");
+                }
+                else
+                {
+                    // 用户得看见新图落下来。
+                    _line?.SlideIn();
+                }
+            }
         }
         catch (Exception ex)
         {
