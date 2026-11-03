@@ -11,7 +11,13 @@ public sealed class TrayIcon : IDisposable
 
     public event Action? CaptureRequested;
     public event Action? ToggleLineRequested;
+    public event Action? UndoRequested;
     public event Action? QuitRequested;
+
+    /// <summary>菜单弹出时现问一次：撤销项能不能点以 store 的真实状态为准。</summary>
+    public Func<bool>? CanUndo { get; set; }
+
+    private ToolStripMenuItem? _undoItem;
 
     public TrayIcon()
     {
@@ -36,9 +42,12 @@ public sealed class TrayIcon : IDisposable
         var menu = new ContextMenuStrip();
         menu.Items.Add("截图  Ctrl+Alt+S", null, (_, _) => CaptureRequested?.Invoke());
         menu.Items.Add("显示/隐藏  Ctrl+Alt+T", null, (_, _) => ToggleLineRequested?.Invoke());
+        _undoItem = new ToolStripMenuItem("撤销移除", null, (_, _) => UndoRequested?.Invoke());
+        menu.Items.Add(_undoItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("设置…", null, (_, _) => OpenSettings?.Invoke());
         menu.Items.Add("退出", null, (_, _) => QuitRequested?.Invoke());
+        menu.Opening += (_, _) => _undoItem!.Enabled = CanUndo?.Invoke() == true;
         return menu;
     }
 

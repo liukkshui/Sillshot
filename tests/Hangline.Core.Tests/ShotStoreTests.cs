@@ -275,6 +275,49 @@ public class ShotStoreTests
         Assert.Single(store.Shots);
     }
 
+    // --- Task 9: the line's undo affordance needs an honest capability signal ---
+
+    [Fact]
+    public void CanUndoIsFalseInitiallyAndTracksRemovals()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        Assert.False(store.CanUndo);
+
+        var a = store.Add(Image());
+        Assert.False(store.CanUndo); // adding is not undoable
+
+        Assert.True(store.Remove(a.Id));
+        Assert.True(store.CanUndo);
+
+        Assert.True(store.Undo());
+        Assert.False(store.CanUndo); // stack is empty again
+    }
+
+    [Fact]
+    public void CanUndoIsFalseAfterRemovingUnknownId()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        store.Add(Image());
+
+        Assert.False(store.Remove(Guid.NewGuid()));
+        Assert.False(store.CanUndo);
+    }
+
+    [Fact]
+    public void CanUndoStaysTrueAcrossUndoDepth()
+    {
+        var store = new ShotStore(20, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        for (var i = 0; i < 3; i++) store.Add(Image());
+        foreach (var shot in store.Shots.ToList()) Assert.True(store.Remove(shot.Id));
+
+        Assert.True(store.Undo());
+        Assert.True(store.CanUndo);
+        Assert.True(store.Undo());
+        Assert.True(store.CanUndo);
+        Assert.True(store.Undo());
+        Assert.False(store.CanUndo);
+    }
+
     [Fact]
     public void RejectsInvalidConfiguration()
     {
