@@ -119,4 +119,161 @@ public class ShotStoreTests
 
         Assert.Equal(10, undone);
     }
+
+    // --- Change-notification, ordering-under-pressure and validation tests (fix round) ---
+
+    [Fact]
+    public void RemoveRaisesChangedOnce()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        var a = store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        Assert.True(store.Remove(a.Id));
+        Assert.False(store.Remove(a.Id));
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void SetPinnedRaisesChangedOnce()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        var a = store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        store.SetPinned(a.Id, true);
+        Assert.Equal(1, raised);
+
+        store.SetPinned(a.Id, true); // already pinned: must be a no-op
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void SweepRaisesChangedOnce()
+    {
+        var clock = new FakeClock();
+        var store = new ShotStore(10, TimeSpan.FromMinutes(30), long.MaxValue, clock);
+        store.Add(Image());
+        store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+        clock.Advance(TimeSpan.FromMinutes(31));
+
+        store.Sweep();
+        store.Sweep();
+        Assert.Equal(1, raised);
+        Assert.Empty(store.Shots);
+    }
+
+    [Fact]
+    public void UnknownIdsAreIgnored()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        Assert.False(store.Remove(Guid.NewGuid()));
+        store.SetPinned(Guid.NewGuid(), true);
+
+        Assert.Equal(0, raised);
+        Assert.Empty(store.Shots);
+    }
+
+    [Fact]
+    public void AddEvictedByBudgetRaisesNothing()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), 0, new FakeClock());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        store.Add(Image());
+
+        Assert.Empty(store.Shots);
+        Assert.Equal(0, raised);
+    }
+
+    [Fact]
+    public void UndoReturnsFalseWhenRestoredShotIsEvicted()
+    {
+        var store = new ShotStore(1, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        store.Add(Image());
+        var b = store.Add(Image());
+        Assert.True(store.Remove(b.Id));
+        store.Add(Image()); // refills the single slot
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        Assert.False(store.Undo()); // restored shot is the oldest -> trimmed straight back out
+        Assert.Single(store.Shots);
+        Assert.Equal(0, raised);
+    }
+
+    [Fact]
+    public void UndoRestoresAgeOrderAfterShelfShrank()
+    {
+        var clock = new FakeClock();
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, clock);
+        var a = store.Add(Image());
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var b = store.Add(Image());
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var c = store.Add(Image());
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var d = store.Add(Image());
+
+        Assert.True(store.Remove(a.Id));
+        Assert.True(store.Remove(b.Id));
+        Assert.True(store.Remove(c.Id));
+        Assert.Equal(new[] { d.Id }, store.Shots.Select(s => s.Id));
+
+        Assert.True(store.Undo());
+        Assert.True(store.Undo());
+        Assert.True(store.Undo());
+
+        Assert.Equal(new[] { a.Id, b.Id, c.Id, d.Id }, store.Shots.Select(s => s.Id));
+    }
+
+    [Fact]
+    public void UndoCannotDisplaceYoungerShotAfterShelfShrank()
+    {
+        var store = new ShotStore(3, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        var a = store.Add(Image());
+        var b = store.Add(Image());
+        var c = store.Add(Image());
+        Assert.True(store.Remove(b.Id)); // [a, c]
+
+        var d = store.Add(Image());      // [a, c, d]
+        var e = store.Add(Image());      // evicts a -> [c, d, e]
+        Assert.DoesNotContain(store.Shots, s => s.Id == a.Id);
+
+        // b is older than c/d/e, so restoring it must not push it in front of them.
+        Assert.False(store.Undo());
+        Assert.Equal(new[] { c.Id, d.Id, e.Id }, store.Shots.Select(s => s.Id));
+    }
+
+    [Fact]
+    public void ZeroTtlNeverExpires()
+    {
+        var clock = new FakeClock();
+        var store = new ShotStore(10, TimeSpan.Zero, long.MaxValue, clock);
+        store.Add(Image());
+        clock.Advance(TimeSpan.FromDays(1));
+
+        store.Sweep();
+
+        Assert.Single(store.Shots);
+    }
+
+    [Fact]
+    public void RejectsInvalidConfiguration()
+    {
+        var clock = new FakeClock();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShotStore(0, TimeSpan.FromHours(1), long.MaxValue, clock));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShotStore(10, TimeSpan.FromSeconds(-1), long.MaxValue, clock));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShotStore(10, TimeSpan.FromHours(1), -1, clock));
+        Assert.Throws<ArgumentNullException>(() => new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, null!));
+    }
 }

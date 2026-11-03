@@ -15,4 +15,7 @@ public sealed class Shot
         (long)Image.PixelWidth * Image.PixelHeight * ((Image.Format.BitsPerPixel + 7) / 8);
 
     public string? TempPath { get; set; }
+
+    // 入队序号，仅用于撤销时按 (CreatedAt, Seq) 稳定恢复队龄；时钟精度不足时靠它区分先后。
+    internal long Seq { get; init; }
 }
