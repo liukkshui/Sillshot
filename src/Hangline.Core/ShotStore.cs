@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Windows.Media.Imaging;
 
 namespace Hangline.Core;
@@ -38,6 +39,8 @@ public sealed class ShotStore
 
     public Shot Add(BitmapSource image)
     {
+        // 冻结图才能安全地跨线程/在渲染线程上使用；这里提前炸，比在 PegView 里炸更容易定位。
+        Debug.Assert(image.IsFrozen, "ShotStore.Add 只接受冻结的 BitmapSource");
         var before = _shots.ToArray();
         var shot = new Shot { Image = image, CreatedAt = _clock.Now, Seq = ++_seq };
         _shots.Add(shot);

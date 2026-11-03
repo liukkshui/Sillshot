@@ -11,8 +11,13 @@ public class ShotStoreTests
         public void Advance(TimeSpan d) => Now = Now.Add(d);
     }
 
-    private static BitmapSource Image(int w = 8, int h = 8) =>
-        BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, new byte[w * h * 4], w * 4);
+    private static BitmapSource Image(int w = 8, int h = 8)
+    {
+        // ShotStore.Add 要求冻结图（PegView 会把它直接交给 WPF 渲染），测试也按这个契约生产。
+        var image = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, new byte[w * h * 4], w * 4);
+        image.Freeze();
+        return image;
+    }
 
     [Fact]
     public void DropsOldestUnpinnedWhenFull()
@@ -102,7 +107,11 @@ public class ShotStoreTests
         // 24bpp 8x8 = 192 B/张；两张 384 B。若按 32bpp 估算会得出 512 B > 400 B 而误删一张。
         var store = new ShotStore(100, TimeSpan.FromHours(1), 400, new FakeClock());
         for (var i = 0; i < 2; i++)
-            store.Add(BitmapSource.Create(8, 8, 96, 96, PixelFormats.Bgr24, null, new byte[8 * 8 * 3], 8 * 3));
+        {
+            var image = BitmapSource.Create(8, 8, 96, 96, PixelFormats.Bgr24, null, new byte[8 * 8 * 3], 8 * 3);
+            image.Freeze();
+            store.Add(image);
+        }
 
         Assert.Equal(2, store.Shots.Count);
     }

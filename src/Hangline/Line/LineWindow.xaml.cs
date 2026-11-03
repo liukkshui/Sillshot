@@ -4,6 +4,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Hangline.Core;
+using Hangline.Diagnostics;
 using Hangline.Interop;
 using Forms = System.Windows.Forms;
 
@@ -13,13 +14,28 @@ public partial class LineWindow : Window
 {
     public const double LineHeight = 220;
 
+    // 夹子占 19..41、绳线在 26..32：给 16..44 一条横贯全宽的“绳子带”，
+    // 否则窗口 region 会把绳子和夹子裁掉，绳子只在相框后面露一截。
+    private const double RopeBandTop = 16;
+    private const double RopeBandBottom = 44;
+
+    // 摆动时相框底角会甩出 sin(8°)*162 ≈ 22px；region 必须包住摆动和阴影，否则画面被切。
+    // 竖向余量：相框顶 18、底 24 已含在 PegView 高度里，这里只补阴影（blur 24 + depth 6）。
+    private const double RegionPadX = 16;
+    private const double RegionPadTop = 8;
+    private const double RegionPadBottom = 8;
+
     private readonly ShotStore _store;
-    private readonly List<PegView> _pegs = new();
+    private readonly Dictionary<Guid, PegView> _pegById = new();
+    private readonly List<PegView> _ordered = new();
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight };
     private readonly DispatcherTimer _ticker;
     private DateTime _lastTick;
-    private Guid? _lastNewestId;
+    private Guid _lastNewestId;
+    private int _lastCount = -1;
+    private bool _rebuildQueued;
+    private double _regionSlideY = double.NaN;
     private HwndSource? _source;
     private bool _closed;
 
@@ -46,7 +62,7 @@ public partial class LineWindow : Window
         {
             WindowChrome.MakeToolWindow(this);
             _source = (HwndSource)PresentationSource.FromVisual(this)!;
-            _source.AddHook(NcHitTestHook);
+            _source.AddHook(NoActivateHook);
         };
 
         // 窗口关掉后 timer 不能再碰已经拆掉的视觉树（Task 8/11 会重建条子）。
@@ -56,7 +72,7 @@ public partial class LineWindow : Window
             _ticker.Stop();
             _ticker.Tick -= OnTick;
             _store.Changed -= OnStoreChanged;
-            _source?.RemoveHook(NcHitTestHook);
+            _source?.RemoveHook(NoActivateHook);
         };
 
         Stage.Children.Add(_rope);
@@ -64,16 +80,22 @@ public partial class LineWindow : Window
         RebuildPegs();
     }
 
-    private void OnStoreChanged(object? sender, EventArgs e) =>
-        Dispatcher.BeginInvoke(RebuildPegs);
+    private void OnStoreChanged(object? sender, EventArgs e)
+    {
+        // 一次 store 变更只重建一次：连续 Changed（改钉 + 裁剪）合并到下一轮 UI 消息。
+        if (_closed || _rebuildQueued) return;
+        _rebuildQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _rebuildQueued = false;
+            RebuildPegs();
+        }));
+    }
 
     /// <summary>把 store 的内容同步成 Canvas 上的相框；顺序 = 钉住的在前，各组内新的在前。</summary>
     private void RebuildPegs()
     {
         if (_closed) return;
-
-        foreach (var peg in _pegs) Stage.Children.Remove(peg);
-        _pegs.Clear();
 
         var ordered = _store.Shots
             .Select((shot, index) => (Shot: shot, Index: index))
@@ -83,30 +105,57 @@ public partial class LineWindow : Window
             .Select(x => x.Shot)
             .ToList();
 
+        var newestId = _store.Shots
+            .Select((shot, index) => (Shot: shot, Index: index))
+            .OrderByDescending(x => x.Shot.CreatedAt)
+            .ThenByDescending(x => x.Index)
+            .Select(x => x.Shot.Id)
+            .FirstOrDefault();
+
+        // 只拆真的离开 store 的相框；留下的复用实例，摆动/指针状态都不丢。
+        var keep = new HashSet<Guid>(ordered.Select(s => s.Id));
+        foreach (var id in _pegById.Keys.Where(k => !keep.Contains(k)).ToList())
+        {
+            Stage.Children.Remove(_pegById[id]);
+            _pegById.Remove(id);
+        }
+
+        var newestZ = ordered.Count + 1;
+        _ordered.Clear();
         for (var i = 0; i < ordered.Count; i++)
         {
-            var peg = new PegView(ordered[i]);
-            Panel.SetZIndex(peg, ordered.Count - i); // 重叠时新图/钉住的压在上面
-            _pegs.Add(peg);
-            Stage.Children.Add(peg);
+            var shot = ordered[i];
+            if (!_pegById.TryGetValue(shot.Id, out var peg))
+            {
+                peg = new PegView(shot);
+                _pegById.Add(shot.Id, peg);
+                Stage.Children.Add(peg);
+            }
+            else
+            {
+                // store 是原地改 Shot.Pinned（不换对象），颜色得单独刷新。
+                peg.RefreshPinned();
+            }
+
+            // 最新那张永远最上层：钉住的图排在左边，但不能盖住刚落下的新图。
+            Panel.SetZIndex(peg, shot.Id == newestId ? newestZ : ordered.Count - i);
+            _ordered.Add(peg);
         }
 
         LayoutPegs();
 
-        // 只有“最新那张换了”才播落下摆动；删除/重排不重播。
-        var newest = _store.Shots
-            .Select((shot, index) => (Shot: shot, Index: index))
-            .OrderByDescending(x => x.Shot.CreatedAt)
-            .ThenByDescending(x => x.Index)
-            .Select(x => x.Shot)
-            .FirstOrDefault();
-
-        if (newest is not null && newest.Id != _lastNewestId)
+        // 只有“真的多了一张、而且最新那张换了”才播落下；删除/重钉/撤销旧图都不甩。
+        if (ordered.Count > _lastCount && newestId != Guid.Empty && newestId != _lastNewestId)
         {
-            _pegs.FirstOrDefault(p => p.Shot.Id == newest.Id)?.PlayDrop();
-            StartTicking();
+            if (_pegById.TryGetValue(newestId, out var newestPeg))
+            {
+                newestPeg.PlayDrop();
+                StartTicking();
+            }
         }
-        _lastNewestId = newest?.Id;
+
+        _lastCount = ordered.Count;
+        _lastNewestId = newestId;
     }
 
     private void LayoutPegs()
@@ -114,31 +163,107 @@ public partial class LineWindow : Window
         var width = ActualWidth > 0 ? ActualWidth : Width;
         if (double.IsNaN(width) || width < 0) width = 0;
 
-        if (_pegs.Count == 0)
+        if (_ordered.Count == 0)
         {
             _rope.Layout(width, Array.Empty<double>());
+            ApplyRegion();
             return;
         }
 
         const double side = 24;
         const double maxSpacing = 260;
-        var maxPeg = _pegs.Max(p => p.Width);
+        var maxPeg = _ordered.Max(p => p.Width);
         var usable = Math.Max(0, width - side * 2 - maxPeg);
 
         // 空间不够时允许相框叠压（步长缩小），但绝不飞到屏幕外；空间富余时也不摊得太开。
-        var spacing = _pegs.Count > 1 ? Math.Min(maxSpacing, usable / (_pegs.Count - 1)) : 0;
+        var spacing = _ordered.Count > 1 ? Math.Min(maxSpacing, usable / (_ordered.Count - 1)) : 0;
 
-        var centers = new List<double>(_pegs.Count);
-        for (var i = 0; i < _pegs.Count; i++)
+        var centers = new List<double>(_ordered.Count);
+        for (var i = 0; i < _ordered.Count; i++)
         {
             var center = side + maxPeg / 2 + i * spacing;
             centers.Add(center);
-            _pegs[i].CenterX = center;
-            Canvas.SetLeft(_pegs[i], center - _pegs[i].Width / 2);
-            Canvas.SetTop(_pegs[i], 14);
+            _ordered[i].CenterX = center;
+            Canvas.SetLeft(_ordered[i], center - _ordered[i].Width / 2);
+            Canvas.SetTop(_ordered[i], 14);
         }
 
         _rope.Layout(width, centers);
+        ApplyRegion();
+    }
+
+    /// <summary>
+    /// 用窗口 region 把“没有相框”的地方从窗口里挖掉：分层窗口的 HTTRANSPARENT 只对同线程窗口有效，
+    /// 别的进程收不到点击；region 是 OS 级的裁剪，跨进程也成立。
+    /// </summary>
+    private void ApplyRegion()
+    {
+        if (_closed || _source is null) return;
+        var hwnd = _source.Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var width = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(width) || width <= 0) return;
+
+        if (!NativeMethods.GetWindowRect(hwnd, out var windowRect)) return;
+
+        Point clientOrigin;
+        try
+        {
+            clientOrigin = PointToScreen(new Point(0, 0));
+        }
+        catch (InvalidOperationException)
+        {
+            // 还没接上 PresentationSource：下一次布局/动画帧再试。
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var offsetX = (int)(clientOrigin.X - windowRect.Left);
+        var offsetY = (int)(clientOrigin.Y - windowRect.Top);
+        var slide = Slide.Y;
+
+        var region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+        if (region == IntPtr.Zero) return;
+
+        var closed = !IsOpen && slide <= -LineHeight + 0.5;
+        if (!closed)
+        {
+            // DIP → 设备像素；窗口 region 的坐标以窗口左上角为原点。
+            void Add(double left, double top, double right, double bottom)
+            {
+                var l = offsetX + (int)Math.Floor(left * dpi.DpiScaleX);
+                var t = offsetY + (int)Math.Floor(top * dpi.DpiScaleY);
+                var r = offsetX + (int)Math.Ceiling(right * dpi.DpiScaleX);
+                var b = offsetY + (int)Math.Ceiling(bottom * dpi.DpiScaleY);
+                if (r <= l || b <= t) return;
+
+                var part = NativeMethods.CreateRectRgn(l, t, r, b);
+                if (part == IntPtr.Zero) return;
+                NativeMethods.CombineRgn(region, region, part, NativeMethods.RGN_OR);
+                NativeMethods.DeleteObject(part);
+            }
+
+            // 绳子横贯整条，必须给一条带子；相框各自一块（带摆动与阴影余量）。
+            Add(0, RopeBandTop + slide, width, RopeBandBottom + slide);
+            foreach (var peg in _ordered)
+            {
+                var left = Canvas.GetLeft(peg);
+                var top = Canvas.GetTop(peg) + slide;
+                Add(left - RegionPadX, top - RegionPadTop,
+                    left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
+            }
+        }
+
+        if (NativeMethods.SetWindowRgn(hwnd, region, true) == 0)
+        {
+            // 失败时 region 还归我们；成功则系统接管，不能再删。
+            NativeMethods.DeleteObject(region);
+            Log.Error($"设置窗口 region 失败 hwnd=0x{hwnd.ToInt64():X}");
+            return;
+        }
+
+        _regionSlideY = slide;
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo info)
@@ -157,13 +282,23 @@ public partial class LineWindow : Window
         Slide.Y = _spring.Value;
 
         var pegsSettled = true;
-        foreach (var peg in _pegs)
+        foreach (var peg in _ordered)
         {
             if (!peg.StepSway(dt)) pegsSettled = false;
         }
 
+        // region 跟着滑动走：收起时窗口整块消失，展开时只留下相框和绳子。
+        if (double.IsNaN(_regionSlideY) || Math.Abs(Slide.Y - _regionSlideY) > 0.5)
+        {
+            ApplyRegion();
+        }
+
         // 滑入/滑出停稳还不算完：还有任何相框在摆，就要继续 tick。
-        if (slideSettled && pegsSettled) _ticker.Stop();
+        if (slideSettled && pegsSettled)
+        {
+            ApplyRegion(); // 落点可能只差不到半个像素，收尾再对齐一次
+            _ticker.Stop();
+        }
     }
 
     public void SlideIn()
@@ -187,44 +322,12 @@ public partial class LineWindow : Window
         if (!_ticker.IsEnabled) _ticker.Start();
     }
 
-    // 整条背景（#E6101014）在分层窗口里是可命中的；只有相框该吃鼠标，
-    // 其余区域回 HTTRANSPARENT 让点击穿到下面的窗口。
-    private IntPtr NcHitTestHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    // 点相框只做任务 9 的手势，绝不让条子抢前台/键盘焦点。
+    private IntPtr NoActivateHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        // 点相框只做任务 9 的手势，绝不让条子抢前台/键盘焦点。
-        if (msg == NativeMethods.WM_MOUSEACTIVATE)
-        {
-            handled = true;
-            return new IntPtr(NativeMethods.MA_NOACTIVATE);
-        }
+        if (msg != NativeMethods.WM_MOUSEACTIVATE) return IntPtr.Zero;
 
-        if (msg != NativeMethods.WM_NCHITTEST) return IntPtr.Zero;
-
-        var raw = lParam.ToInt64();
-        var screenPoint = new Point((short)(raw & 0xFFFF), (short)((raw >> 16) & 0xFFFF));
         handled = true;
-        return new IntPtr(IsOverFrame(screenPoint) ? NativeMethods.HTCLIENT : NativeMethods.HTTRANSPARENT);
-    }
-
-    private bool IsOverFrame(Point screenPoint)
-    {
-        Point local;
-        try
-        {
-            local = PointFromScreen(screenPoint);
-        }
-        catch (InvalidOperationException)
-        {
-            // 窗口还没接上 PresentationSource（创建早期）：宁可不吃鼠标。
-            return false;
-        }
-
-        var hit = InputHitTest(local) as DependencyObject;
-        while (hit is not null)
-        {
-            if (hit is PegView) return true;
-            hit = VisualTreeHelper.GetParent(hit);
-        }
-        return false;
+        return new IntPtr(NativeMethods.MA_NOACTIVATE);
     }
 }
