@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using Hangline.Core;
 using Hangline.Diagnostics;
@@ -7,6 +8,9 @@ namespace Hangline.Hotkey;
 
 public sealed class HotkeyService : IDisposable
 {
+    /// <summary>MOD_NOREPEAT：长按组合键只触发一次。</summary>
+    private const uint ModNoRepeat = 0x4000;
+
     private readonly HwndSource _source;
     private readonly Dictionary<int, (uint Mods, uint Vk)> _registered = new();
 
@@ -34,9 +38,18 @@ public sealed class HotkeyService : IDisposable
 
     public bool Register(int id, uint mods, uint vk)
     {
-        if (!NativeMethods.RegisterHotKey(_source.Handle, id, mods, vk))
+        // 同一个 id 重新注册前必须先注销，否则旧组合键会继续生效，
+        // 而 Pressed 只有一个 id，无法区分是哪一次绑定触发的。
+        if (_registered.ContainsKey(id))
         {
-            Log.Error($"热键注册失败 id={id} {HotkeyGesture.Format(mods, vk)}");
+            NativeMethods.UnregisterHotKey(_source.Handle, id);
+            _registered.Remove(id);
+        }
+
+        if (!NativeMethods.RegisterHotKey(_source.Handle, id, mods | ModNoRepeat, vk))
+        {
+            var err = Marshal.GetLastWin32Error();
+            Log.Error($"热键注册失败 id={id} {HotkeyGesture.Format(mods, vk)} 错误码={err}");
             return false;
         }
         _registered[id] = (mods, vk);
