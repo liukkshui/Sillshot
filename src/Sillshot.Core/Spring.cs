@@ -19,6 +19,20 @@ public sealed class Spring
         Target = initial;
     }
 
+    /// <summary>瞬移到某个位置（Value 与 Target 一起改），并清掉残余速度。</summary>
+    public void JumpTo(double value)
+    {
+        Value = value;
+        Target = value;
+        Velocity = 0;
+    }
+
+    /// <summary>给弹簧一个外部冲量，位置和 Target 保持不变。</summary>
+    public void Kick(double velocity)
+    {
+        Velocity += velocity;
+    }
+
     public bool Step(double dt)
     {
         dt = Math.Clamp(dt, 0.0, 1.0 / 30.0);

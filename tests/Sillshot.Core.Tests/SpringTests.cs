@@ -42,4 +42,48 @@ public class SpringTests
         Assert.Equal(0, s.Value);
         Assert.Equal(0, s.Velocity);
     }
+
+    [Fact]
+    public void JumpToSetsValueAndTargetAndStopsMotion()
+    {
+        var s = new Spring(0) { Target = 300 };
+        for (var i = 0; i < 5; i++) s.Step(1.0 / 120.0);
+        Assert.NotEqual(0, s.Velocity);
+
+        s.JumpTo(-220);
+
+        Assert.Equal(-220, s.Value);
+        Assert.Equal(-220, s.Target);
+        Assert.Equal(0, s.Velocity);
+        Assert.True(s.Step(1.0 / 120.0)); // 已经在目标上：下一步立刻判定稳定
+        Assert.Equal(-220, s.Value);
+    }
+
+    [Fact]
+    public void KickAddsVelocityWithoutMovingPosition()
+    {
+        var s = new Spring(10);
+        s.Kick(-40);
+
+        Assert.Equal(10, s.Value);
+        Assert.Equal(10, s.Target);
+        Assert.Equal(-40, s.Velocity);
+
+        s.Kick(15); // 叠加，而不是覆盖
+        Assert.Equal(-25, s.Velocity);
+        Assert.Equal(10, s.Value);
+    }
+
+    [Fact]
+    public void JumpToLeavesNoResidualKick()
+    {
+        var s = new Spring(0) { Target = 100 };
+        s.Kick(500);
+
+        s.JumpTo(100);
+
+        Assert.Equal(0, s.Velocity);
+        Assert.True(s.Step(1.0 / 120.0));
+        Assert.Equal(100, s.Value);
+    }
 }
