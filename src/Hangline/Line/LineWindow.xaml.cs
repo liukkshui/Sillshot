@@ -26,6 +26,7 @@ public partial class LineWindow : Window
         Top = screen.Bounds.Top;
         Width = screen.Bounds.Width;
         Height = LineHeight;
+        Slide.Y = -LineHeight;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
         SourceInitialized += (_, _) => WindowChrome.MakeToolWindow(this);
@@ -36,14 +37,23 @@ public partial class LineWindow : Window
         {
             Interval = TimeSpan.FromMilliseconds(8)
         };
-        _ticker.Tick += (_, _) =>
+        _ticker.Tick += OnTick;
+
+        // 窗口关掉后 timer 不能再碰已经拆掉的视觉树（Task 8/11 会重建条子）。
+        Closed += (_, _) =>
         {
-            var now = DateTime.UtcNow;
-            var dt = (now - _lastTick).TotalSeconds;
-            _lastTick = now;
-            if (_spring.Step(dt)) _ticker.Stop();
-            Slide.Y = _spring.Value;
+            _ticker.Stop();
+            _ticker.Tick -= OnTick;
         };
+    }
+
+    private void OnTick(object? sender, EventArgs e)
+    {
+        var now = DateTime.UtcNow;
+        var dt = (now - _lastTick).TotalSeconds;
+        _lastTick = now;
+        if (_spring.Step(dt)) _ticker.Stop();
+        Slide.Y = _spring.Value;
     }
 
     public void SlideIn()

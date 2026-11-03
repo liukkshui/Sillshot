@@ -33,4 +33,13 @@ public class SpringTests
         s.Step(5.0); // 断点后的大 dt 不能让位置瞬移
         Assert.True(s.Value <= 300);
     }
+
+    [Fact]
+    public void IgnoresNegativeDt()
+    {
+        var s = new Spring(0) { Target = 300 };
+        s.Step(-0.05); // 时钟回拨：负 dt 不能挪动位置
+        Assert.Equal(0, s.Value);
+        Assert.Equal(0, s.Velocity);
+    }
 }

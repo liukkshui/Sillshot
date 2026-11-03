@@ -1,6 +1,10 @@
 namespace Hangline.Core;
 
-/// <summary>阻尼弹簧积分器。k=180, c=22 对应约 0.35s 的临界阻尼手感。</summary>
+/// <summary>
+/// 阻尼弹簧积分器。k=180、c=22：ζ = 22/(2√180) ≈ 0.82，本身是欠阻尼；
+/// 但显式欧拉在真实 ~15.6ms 的 tick 下会带来额外数值阻尼，实测回弹仅约 0.2px。
+/// 两个常数由计划固定，这里只记录真实手感。
+/// </summary>
 public sealed class Spring
 {
     public double Value { get; private set; }
@@ -17,7 +21,7 @@ public sealed class Spring
 
     public bool Step(double dt)
     {
-        dt = Math.Min(dt, 1.0 / 30.0);
+        dt = Math.Clamp(dt, 0.0, 1.0 / 30.0);
         var accel = -Stiffness * (Value - Target) - Damping * Velocity;
         Velocity += accel * dt;
         Value += Velocity * dt;
