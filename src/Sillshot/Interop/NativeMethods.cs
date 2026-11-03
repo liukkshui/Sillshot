@@ -10,12 +10,33 @@ internal static class NativeMethods
 
     public const int WM_HOTKEY = 0x0312;
 
-    // 分层窗口默认按像素 alpha 命中；条子只有相框该吃鼠标，其余回 HTTRANSPARENT。
-    public const int WM_NCHITTEST = 0x0084;
+    // 条子只在有相框的地方存在：窗口 region 决定“可见 + 可点”的形状。
+    // WM_MOUSEACTIVATE 单独拦掉，点相框也不激活窗口。
     public const int WM_MOUSEACTIVATE = 0x0021;
-    public const int HTTRANSPARENT = -1;
-    public const int HTCLIENT = 1;
     public const int MA_NOACTIVATE = 3;
+    public const int RGN_OR = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    /// <summary>成功后 region 归系统所有（窗口销毁/换新 region 时释放），调用方不能再 DeleteObject。</summary>
+    [DllImport("user32.dll")]
+    public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("gdi32.dll")]
+    public static extern int CombineRgn(IntPtr dest, IntPtr src1, IntPtr src2, int mode);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);

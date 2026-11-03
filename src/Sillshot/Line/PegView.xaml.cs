@@ -44,7 +44,7 @@ public partial class PegView : UserControl
         InitializeComponent();
         Shot = shot;
         Preview.Source = shot.Image;
-        ClipRing.Background = shot.Pinned ? PinnedClip : NormalClip;
+        RefreshPinned();
 
         var (frameWidth, frameHeight) = Fit(shot.Image.PixelWidth, shot.Image.PixelHeight);
         Frame.Width = frameWidth;
@@ -56,11 +56,17 @@ public partial class PegView : UserControl
         Body.RenderTransformOrigin = new Point(0.5, (ClipTop + ClipHeight / 2) / Height);
     }
 
-    /// <summary>按比例缩进最大相框，绝不放大或拉伸。</summary>
+    /// <summary>钉住状态被 store 原地改了：只换夹子颜色，相框/位置/摆动都不动。</summary>
+    public void RefreshPinned()
+    {
+        ClipRing.Background = Shot.Pinned ? PinnedClip : NormalClip;
+    }
+
+    /// <summary>按比例缩进最大相框；小图保持原尺寸（scale 上限 1），绝不放大或拉伸。</summary>
     private static (double Width, double Height) Fit(int pixelWidth, int pixelHeight)
     {
         if (pixelWidth <= 0 || pixelHeight <= 0) return (MaxFrameWidth, MaxFrameHeight);
-        var scale = Math.Min(MaxFrameWidth / pixelWidth, MaxFrameHeight / pixelHeight);
+        var scale = Math.Min(1.0, Math.Min(MaxFrameWidth / pixelWidth, MaxFrameHeight / pixelHeight));
         return (Math.Max(1, pixelWidth * scale), Math.Max(1, pixelHeight * scale));
     }
 
