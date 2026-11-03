@@ -1,11 +1,14 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Sillshot.Core;
 using Sillshot.Diagnostics;
 using Sillshot.Interop;
+using Sillshot.Services;
 using Forms = System.Windows.Forms;
 
 namespace Sillshot.Line;
@@ -25,6 +28,16 @@ public partial class LineWindow : Window
     private const double RegionPadTop = 8;
     private const double RegionPadBottom = 8;
 
+    // 右边的两个“工具”也必须进 region，否则鼠标根本看不见它们。
+    // 撤销钉在绳子带里（16..42），拖出时才让垃圾桶（4..50）顶掉它，二者不共存。
+    private const double ChromeMarginRight = 10;
+    private const double UndoWidth = 34;
+    private const double UndoHeight = 26;
+    private const double UndoTop = 16;
+    private const double TrashWidth = 132;
+    private const double TrashHeight = 46;
+    private const double TrashTop = 4;
+
     private readonly ShotStore _store;
     private readonly Dictionary<Guid, PegView> _pegById = new();
     private readonly List<PegView> _ordered = new();
@@ -35,6 +48,7 @@ public partial class LineWindow : Window
     private Guid _lastNewestId;
     private int _lastCount = -1;
     private bool _rebuildQueued;
+    private bool _dragActive;
     private double _regionSlideY = double.NaN;
     private HwndSource? _source;
     private bool _closed;
@@ -72,11 +86,15 @@ public partial class LineWindow : Window
             _ticker.Stop();
             _ticker.Tick -= OnTick;
             _store.Changed -= OnStoreChanged;
+            ShotDragService.DragStarted -= OnDragStarted;
+            ShotDragService.DragEnded -= OnDragEnded;
             _source?.RemoveHook(NoActivateHook);
         };
 
         Stage.Children.Add(_rope);
         _store.Changed += OnStoreChanged;
+        ShotDragService.DragStarted += OnDragStarted;
+        ShotDragService.DragEnded += OnDragEnded;
         RebuildPegs();
     }
 
@@ -127,7 +145,7 @@ public partial class LineWindow : Window
             var shot = ordered[i];
             if (!_pegById.TryGetValue(shot.Id, out var peg))
             {
-                peg = new PegView(shot);
+                peg = new PegView(shot, _store);
                 _pegById.Add(shot.Id, peg);
                 Stage.Children.Add(peg);
             }
@@ -166,6 +184,7 @@ public partial class LineWindow : Window
         if (_ordered.Count == 0)
         {
             _rope.Layout(width, Array.Empty<double>());
+            UpdateChrome();
             ApplyRegion();
             return;
         }
@@ -189,6 +208,7 @@ public partial class LineWindow : Window
         }
 
         _rope.Layout(width, centers);
+        UpdateChrome();
         ApplyRegion();
     }
 
@@ -253,6 +273,18 @@ public partial class LineWindow : Window
                 Add(left - RegionPadX, top - RegionPadTop,
                     left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
             }
+
+            // 拖出时垃圾桶顶掉撤销：两者永远只有一个可交互，region 也只放一个。
+            if (_dragActive)
+            {
+                Add(width - ChromeMarginRight - TrashWidth, TrashTop + slide,
+                    width - ChromeMarginRight, TrashTop + TrashHeight + slide);
+            }
+            else if (_store.CanUndo)
+            {
+                Add(width - ChromeMarginRight - UndoWidth, UndoTop + slide,
+                    width - ChromeMarginRight, UndoTop + UndoHeight + slide);
+            }
         }
 
         if (NativeMethods.SetWindowRgn(hwnd, region, true) == 0)
@@ -264,6 +296,134 @@ public partial class LineWindow : Window
         }
 
         _regionSlideY = slide;
+    }
+
+    /// <summary>
+    /// 右边工具区的可见性：拖出时只有垃圾桶，平时只有（可撤销时）↩。
+    /// 它同时决定 region 里放哪块矩形，所以改完必须重新 ApplyRegion。
+    /// </summary>
+    private void UpdateChrome()
+    {
+        if (_closed) return;
+
+        TrashZone.Visibility = _dragActive ? Visibility.Visible : Visibility.Collapsed;
+        UndoButton.Visibility = !_dragActive && _store.CanUndo ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // 拖出 = 全局 OLE 拖拽：拖动期间鼠标会离开本窗口，只有 DragStarted/DragEnded 这对事件
+    // 能可靠地界定“垃圾桶该不该存在”。
+    private void OnDragStarted(Guid shotId)
+    {
+        if (_closed) return;
+        _dragActive = true;
+        UpdateChrome();
+        ApplyRegion();
+    }
+
+    private void OnDragEnded()
+    {
+        if (_closed) return;
+        _dragActive = false;
+        UpdateChrome();
+        ApplyRegion();
+    }
+
+    private void OnUndoClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var restored = _store.Undo();
+            Log.Info(restored ? "撤销成功：恢复一张截图" : "撤销未生效：目标已被淘汰或已无可撤销项");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("撤销失败", ex);
+        }
+
+        // Undo 失败（目标被淘汰）时 store 不发 Changed，撤销按钮得自己刷新。
+        UpdateChrome();
+        ApplyRegion();
+    }
+
+    private void OnTrashDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = _dragActive && ShotDragService.CurrentShotId is not null
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnTrashDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        e.Effects = DragDropEffects.None;
+
+        var id = ShotDragService.CurrentShotId;
+        if (!_dragActive || id is null) return;
+
+        var removed = _store.Remove(id.Value);
+        e.Effects = DragDropEffects.Copy;
+        Log.Info($"拖入垃圾桶 shot={id} 移除={removed} 可撤销={_store.CanUndo}");
+    }
+
+    private void OnWindowDragOver(object sender, DragEventArgs e)
+    {
+        // 自己拖出去的那次不算拖入：否则把相框拖回条子上会复制出一张重复图。
+        var incoming = !_dragActive && e.Data.GetDataPresent(DataFormats.FileDrop);
+        e.Effects = incoming ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnWindowDrop(object sender, DragEventArgs e)
+    {
+        try
+        {
+            e.Handled = true;
+            if (_dragActive || !e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.None;
+                return;
+            }
+
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+
+            // 只认图片扩展名；null/空列表/不支持的类型都安静拒绝。
+            var path = ImageFileFilter.FirstSupported(files);
+            if (path is null)
+            {
+                Log.Info("拖入被忽略：没有受支持的图片文件");
+                e.Effects = DragDropEffects.None;
+                return;
+            }
+
+            var image = LoadDroppedImage(path);
+            _store.Add(image);
+            SlideIn();
+            e.Effects = DragDropEffects.Copy;
+            Log.Info($"拖入截图成功 path={path} {image.PixelWidth}x{image.PixelHeight} 共{_store.Shots.Count}张");
+        }
+        catch (Exception ex)
+        {
+            e.Effects = DragDropEffects.None;
+            Log.Error("拖入截图失败", ex);
+        }
+    }
+
+    /// <summary>
+    /// 从磁盘解码但不锁文件：OnLoad 在 EndInit 时就把像素读进内存，之后关流也不会失效。
+    /// 注意不能加 BitmapCreateOptions.IgnoreImageCache —— 没有 UriSource 时 WPF 的
+    /// FinalizeCreation 会在 ImagingCache.RemoveFromCache 里抛 ArgumentNullException。
+    /// </summary>
+    private static BitmapSource LoadDroppedImage(string path)
+    {
+        using var stream = File.OpenRead(path);
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = stream;
+        image.EndInit();
+        image.Freeze();
+        return image;
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo info)

@@ -8,6 +8,7 @@ using Sillshot.Edge;
 using Sillshot.Hotkey;
 using Sillshot.Interop;
 using Sillshot.Line;
+using Sillshot.Services;
 using Sillshot.Tray;
 using Forms = System.Windows.Forms;
 
@@ -52,6 +53,8 @@ public partial class App : Application
             memoryBudgetBytes: 256L * 1024 * 1024,
             clock: new SystemClock());
         _store = store;
+        // 临时 PNG 只在拖出/打开截图时生成；启动清一次 24h 前的，别让缓存无限长。
+        ShotDragService.CleanCache();
         var line = new LineWindow(primary, store);
         _line = line;
         _tray.ToggleLineRequested += () =>
@@ -59,6 +62,13 @@ public partial class App : Application
             // “显示/隐藏”：开着就滑回去，关着就滑出来。
             if (line.IsOpen) line.SlideOut();
             else line.SlideIn();
+        };
+        _tray.CanUndo = () => store.CanUndo;
+        _tray.UndoRequested += () =>
+        {
+            var restored = store.Undo();
+            Log.Info(restored ? "托盘撤销成功：恢复一张截图" : "托盘撤销未生效");
+            if (restored) line.SlideIn();
         };
         _tray.Show();
 

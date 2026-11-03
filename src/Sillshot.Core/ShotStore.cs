@@ -64,6 +64,12 @@ public sealed class ShotStore
         return true;
     }
 
+    /// <summary>
+    /// 是否还有可撤销的移除。条子右端的 ↺ 按钮与托盘菜单靠它决定显示/可用，
+    /// 不能再靠“试一次 Undo 看返回值”——那会把撤销栈白白弹掉。
+    /// </summary>
+    public bool CanUndo => _undo.Count > 0;
+
     public bool Undo()
     {
         if (_undo.Count == 0) return false;
