@@ -1,8 +1,11 @@
 using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
+using Hangline.Capture;
 using Hangline.Diagnostics;
 using Hangline.Edge;
 using Hangline.Hotkey;
+using Hangline.Interop;
 using Hangline.Line;
 using Hangline.Tray;
 using Forms = System.Windows.Forms;
@@ -16,6 +19,7 @@ public partial class App : Application
     private HotkeyService? _hotkeys;
     private LineWindow? _line;
     private readonly List<EdgeHotspot> _hotspots = new();
+    private bool _capturing;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -50,7 +54,12 @@ public partial class App : Application
         _tray.Show();
 
         _hotkeys = new HotkeyService();
-        _hotkeys.Pressed += id => Log.Info($"hotkey {id}");
+        _hotkeys.Pressed += id =>
+        {
+            Log.Info($"hotkey {id}");
+            // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
+            if (id == 1) Dispatcher.InvokeAsync(StartCapture);
+        };
         if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
         if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
 
@@ -67,6 +76,48 @@ public partial class App : Application
         }
 
         Log.Info("Hangline started");
+    }
+
+    /// <summary>
+    /// 热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果。
+    /// 现在只写日志；Task 7 把结果塞进队列。
+    /// </summary>
+    private void StartCapture()
+    {
+        // 覆盖层自己有消息泵，热键在覆盖层开着时还能再触发一次，先把重入挡住。
+        if (_capturing) return;
+        _capturing = true;
+        var lineWasVisible = false;
+        try
+        {
+            // 冻结帧会把抓到的画面原样显示出来，所以抓之前必须先把自家的条子从屏幕上撤掉。
+            if (_line is { IsVisible: true } line)
+            {
+                lineWasVisible = true;
+                line.Hide();
+                // Hide() 只改窗口可见性；等一轮 Render + 一次合成，否则冻结帧里会留下条子的残影。
+                Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+                NativeMethods.DwmFlush();
+            }
+
+            var (image, x, y) = ScreenCapture.CaptureVirtualScreen();
+            // 虚拟屏中心所在显示器的缩放。单屏假设；混合 DPI 多屏由 Task 11 的按屏覆盖层接管。
+            var scale = Dpi.ScaleAt(x + image.PixelWidth / 2, y + image.PixelHeight / 2);
+            var overlay = new CaptureOverlay(image, x, y, scale);
+            var shot = overlay.ShowDialogAndCapture();
+            if (shot is null) Log.Info("截图取消");
+            else Log.Info($"截图完成 {shot.PixelWidth}x{shot.PixelHeight}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("截图失败", ex);
+        }
+        finally
+        {
+            // 覆盖层关掉之后再把条子放回去。
+            if (lineWasVisible) _line?.Show();
+            _capturing = false;
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
