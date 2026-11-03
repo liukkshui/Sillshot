@@ -3,14 +3,14 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Hangline.Core;
+using Hangline.Diagnostics;
 using Hangline.Interop;
-using Forms = System.Windows.Forms;
 
 namespace Hangline.Edge;
 
 public sealed class EdgeHotspot : IDisposable
 {
-    /// <summary>顶边热区的逻辑高度（DIP）；Task 11 按每屏 DPI 换算成物理像素。</summary>
+    /// <summary>顶边热区的逻辑高度（DIP）；物理高度 = 3 DIP × 该屏缩放，由 ScreenGeometry 换算。</summary>
     public const double HotspotHeight = 3;
 
     private const int DwellThresholdMs = 150;
@@ -27,8 +27,15 @@ public sealed class EdgeHotspot : IDisposable
 
     public event Action? Triggered;
 
-    public EdgeHotspot(Forms.Screen screen)
+    /// <summary>本热区所在显示器的物理边界与缩放。</summary>
+    public ScreenGeometry Geometry { get; private set; }
+
+    /// <summary>ScreenManager 填的显示器标识，只用于日志。</summary>
+    public string DeviceName { get; init; } = "";
+
+    public EdgeHotspot(ScreenGeometry geometry)
     {
+        Geometry = geometry;
         _dwell = new DwellTimer(new SystemClock(), TimeSpan.FromMilliseconds(DwellThresholdMs));
         _window = new Window
         {
@@ -39,12 +46,20 @@ public sealed class EdgeHotspot : IDisposable
             Topmost = true,
             ShowActivated = false,
             ResizeMode = ResizeMode.NoResize,
-            Left = screen.Bounds.Left,
-            Top = screen.Bounds.Top,
-            Width = screen.Bounds.Width,
+            // WPF 坐标是 DIP；真实外框在 SourceInitialized 里用物理像素钉死。
+            Left = geometry.Left / geometry.Scale,
+            Top = geometry.Top / geometry.Scale,
+            Width = geometry.DipWidth,
             Height = HotspotHeight
         };
-        _window.SourceInitialized += (_, _) => MakeNoActivate(_window);
+        _window.SourceInitialized += (_, _) =>
+        {
+            MakeNoActivate(_window);
+            ApplyPlacement(log: true);
+        };
+        _window.Loaded += (_, _) => ApplyPlacement(log: false);
+        _window.SizeChanged += (_, _) => EnsurePlacement();
+        _window.DpiChanged += OnDpiChanged;
         _window.MouseEnter += (_, _) => _dwell.Enter();
         _window.MouseLeave += (_, _) => _dwell.Leave();
 
@@ -76,6 +91,53 @@ public sealed class EdgeHotspot : IDisposable
         NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex));
     }
 
+    /// <summary>
+    /// 热区高度保持 3 DIP，但物理高度随缩放变化（125% → 4px，150% → 5px）。
+    /// </summary>
+    private void ApplyPlacement(bool log)
+    {
+        var hwnd = new WindowInteropHelper(_window).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var g = Geometry;
+        var physical = g.PlacementRect(HotspotHeight);
+        var ok = NativeMethods.SetWindowPos(
+            hwnd, NativeMethods.HWND_TOPMOST,
+            physical.Left, physical.Top, physical.Width, physical.Height,
+            NativeMethods.SWP_NOACTIVATE);
+
+        if (!log) return;
+
+        NativeMethods.GetWindowRect(hwnd, out var rect);
+        var dpi = VisualTreeHelper.GetDpi(_window);
+        Log.Info(
+            $"hotspot 放置 device={DeviceName} bounds={g.PhysicalBounds} " +
+            $"rect={rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top} " +
+            $"actual={_window.ActualWidth:0.##}x{_window.ActualHeight:0.##}dip " +
+            $"dpi={dpi.DpiScaleX:0.###} ok={ok}");
+    }
+
+    /// <summary>缩放变化：物理边界不变，DIP 宽度与物理高度按新缩放重算。</summary>
+    private void OnDpiChanged(object? sender, DpiChangedEventArgs e)
+    {
+        var scale = e.NewDpi.DpiScaleX > 0 ? e.NewDpi.DpiScaleX : Geometry.Scale;
+        Geometry = Geometry.WithScale(scale);
+        _window.Width = Geometry.DipWidth;
+        Log.Info($"hotspot DPI 变化 device={DeviceName} {e.OldDpi.DpiScaleX:0.###}→{e.NewDpi.DpiScaleX:0.###} " +
+                 $"width={_window.Width:0.##}dip height={HotspotHeight:0.##}dip");
+        ApplyPlacement(log: true);
+    }
+
+    private void EnsurePlacement()
+    {
+        var expectedHeight = Geometry.ToDip(Geometry.PlacementRect(HotspotHeight).Height);
+        if (Math.Abs(_window.ActualWidth - Geometry.DipWidth) > 0.5 ||
+            Math.Abs(_window.ActualHeight - expectedHeight) > 0.5)
+        {
+            ApplyPlacement(log: false);
+        }
+    }
+
     public void Show()
     {
         _window.Show();
@@ -85,7 +147,8 @@ public sealed class EdgeHotspot : IDisposable
     public void Close()
     {
         _timer.Stop();
-        _window.Close();
+        _window.DpiChanged -= OnDpiChanged;
+        if (_window.IsLoaded || _window.IsVisible) _window.Close();
     }
 
     public void Dispose() => Close();

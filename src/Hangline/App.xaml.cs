@@ -4,13 +4,12 @@ using System.Windows.Threading;
 using Hangline.Capture;
 using Hangline.Core;
 using Hangline.Diagnostics;
-using Hangline.Edge;
 using Hangline.Hotkey;
 using Hangline.Interop;
 using Hangline.Line;
+using Hangline.Screens;
 using Hangline.Services;
 using Hangline.Tray;
-using Forms = System.Windows.Forms;
 
 namespace Hangline;
 
@@ -20,12 +19,22 @@ public partial class App : Application
     private TrayIcon? _tray;
     private HotkeyService? _hotkeys;
     private ShotStore? _store;
-    private LineWindow? _line;
-    private readonly List<EdgeHotspot> _hotspots = new();
+    private ScreenManager? _screens;
     private bool _capturing;
+    private bool _debugRebuild;
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 只读诊断，必须在单实例互斥之前：多开一个 --screens 不该弹“已经在运行”。
+        if (e.Args.Any(a => string.Equals(a, "--screens", StringComparison.OrdinalIgnoreCase)))
+        {
+            ScreensDiagnostic.Run();
+            Shutdown(0);
+            return;
+        }
+
+        _debugRebuild = e.Args.Any(a => string.Equals(a, "--debug-rebuild", StringComparison.OrdinalIgnoreCase));
+
         _mutex = new Mutex(true, @"Local\Hangline.SingleInstance", out var created);
         if (!created)
         {
@@ -44,8 +53,6 @@ public partial class App : Application
         _tray.CaptureRequested += () => Log.Info("capture requested");
         _tray.QuitRequested += Shutdown;
 
-        // 主屏先建一条；Task 11 的 ScreenManager 接管多屏。
-        var primary = Forms.Screen.PrimaryScreen ?? Forms.Screen.AllScreens[0];
         // Task 12 才把这三项搬进设置文件；现在按计划写死。
         var store = new ShotStore(
             maxShots: 20,
@@ -55,11 +62,19 @@ public partial class App : Application
         _store = store;
         // 临时 PNG 只在拖出/打开截图时生成；启动清一次 24h 前的，别让缓存无限长。
         ShotDragService.CleanCache();
-        var line = new LineWindow(primary, store);
-        _line = line;
+
+        // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
+        var screens = new ScreenManager(store);
+        _screens = screens;
+        screens.LineRequested += line => line.SlideIn();
+        screens.ScreensChanged += () =>
+            Log.Info($"显示器布局已更新：{screens.Lines.Count} 条线 / {screens.HotspotCount} 个热区");
+
         _tray.ToggleLineRequested += () =>
         {
-            // “显示/隐藏”：开着就滑回去，关着就滑出来。
+            // 只有主屏那条线响应“显示/隐藏”；其余屏靠自己的热区呼出。
+            var line = screens.PrimaryLine;
+            if (line is null) return;
             if (line.IsOpen) line.SlideOut();
             else line.SlideIn();
         };
@@ -68,7 +83,7 @@ public partial class App : Application
         {
             var restored = store.Undo();
             Log.Info(restored ? "托盘撤销成功：恢复一张截图" : "托盘撤销未生效");
-            if (restored) line.SlideIn();
+            if (restored) screens.PrimaryLine?.SlideIn();
         };
         _tray.Show();
 
@@ -78,20 +93,15 @@ public partial class App : Application
             Log.Info($"hotkey {id}");
             // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
             if (id == 1) Dispatcher.InvokeAsync(StartCapture);
+            else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(screens.Rebuild);
         };
         if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
         if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
-
-        // 每屏一个顶边热区；主屏碰边呼出条子，其余屏只记日志（Task 11 接管多屏）。
-        var primaryName = primary.DeviceName;
-        foreach (var screen in Forms.Screen.AllScreens)
+        if (_debugRebuild)
         {
-            var hotspot = new EdgeHotspot(screen);
-            var deviceName = screen.DeviceName;
-            if (deviceName == primaryName) hotspot.Triggered += line.SlideIn;
-            else hotspot.Triggered += () => Log.Info($"hotspot triggered on {deviceName}");
-            hotspot.Show();
-            _hotspots.Add(hotspot);
+            // Ctrl+Alt+R 在本机被别的进程占用（注册错误码 1409），调试重建换用 F10。
+            if (_hotkeys.Register(3, "Ctrl+Alt+F10")) Log.Info("调试重建热键已注册：Ctrl+Alt+F10");
+            else Log.Error("调试重建热键被占用：Ctrl+Alt+F10");
         }
 
         Log.Info("Hangline started");
@@ -109,14 +119,22 @@ public partial class App : Application
             return;
         }
         _capturing = true;
-        var lineWasVisible = false;
+        // 冻结帧会把抓到的画面原样显示出来，所以抓之前必须先把自家的条子全部撤掉。
+        var hidden = new List<LineWindow>();
         try
         {
-            // 冻结帧会把抓到的画面原样显示出来，所以抓之前必须先把自家的条子从屏幕上撤掉。
-            if (_line is { IsVisible: true } line)
+            if (_screens is not null)
             {
-                lineWasVisible = true;
-                line.Hide();
+                foreach (var line in _screens.Lines)
+                {
+                    if (!line.IsVisible) continue;
+                    hidden.Add(line);
+                    line.Hide();
+                }
+            }
+
+            if (hidden.Count > 0)
+            {
                 // Hide() 只改窗口可见性；等一轮 Render + 一次合成，否则冻结帧里会留下条子的残影。
                 Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
                 NativeMethods.DwmFlush();
@@ -143,7 +161,7 @@ public partial class App : Application
                 else
                 {
                     // 用户得看见新图落下来。
-                    _line?.SlideIn();
+                    _screens?.PrimaryLine?.SlideIn();
                 }
             }
         }
@@ -153,17 +171,16 @@ public partial class App : Application
         }
         finally
         {
-            // 覆盖层关掉之后再把条子放回去。
-            if (lineWasVisible) _line?.Show();
+            // 覆盖层关掉之后再把条子放回去（几块屏就放回几块）。
+            foreach (var line in hidden) line.Show();
             _capturing = false;
         }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _line?.Close();
-        foreach (var hotspot in _hotspots) hotspot.Dispose();
-        _hotspots.Clear();
+        _screens?.Dispose();
+        _screens = null;
         _hotkeys?.Dispose();
         _tray?.Dispose();
         _mutex?.Dispose();
