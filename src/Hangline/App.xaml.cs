@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Windows;
 using Hangline.Diagnostics;
+using Hangline.Hotkey;
 using Hangline.Tray;
 
 namespace Hangline;
@@ -9,6 +10,7 @@ public partial class App : Application
 {
     private Mutex? _mutex;
     private TrayIcon? _tray;
+    private HotkeyService? _hotkeys;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -32,11 +34,17 @@ public partial class App : Application
         _tray.QuitRequested += Shutdown;
         _tray.Show();
 
+        _hotkeys = new HotkeyService();
+        _hotkeys.Pressed += id => Log.Info($"hotkey {id}");
+        if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
+        if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
+
         Log.Info("Hangline started");
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _hotkeys?.Dispose();
         _tray?.Dispose();
         _mutex?.Dispose();
         base.OnExit(e);
