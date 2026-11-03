@@ -1,9 +1,9 @@
-﻿<Window x:Class="Sillshot.Capture.CaptureOverlay"
+<Window x:Class="Sillshot.Capture.CaptureOverlay"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize" Cursor="Cross"
-        UseLayoutRounding="False" SnapsToDevicePixels="False">
+        Title="截图" UseLayoutRounding="False" SnapsToDevicePixels="False">
     <Grid x:Name="Root">
         <!-- 冻结帧按 1:1 铺满：窗口宽度取 PixelWidth / scale DIP，所以这里的 Fill 实际不缩放。
              NearestNeighbor 只是防止 DPI 换算出现亚像素误差时被插值糊掉。 -->

@@ -1,10 +1,12 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Sillshot.Core;
 using Sillshot.Diagnostics;
+using Sillshot.Interop;
 
 namespace Sillshot.Capture;
 
@@ -50,7 +52,7 @@ public partial class CaptureOverlay : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
 
         // 一进来就整屏压暗：冻结帧本身不动，只是告诉用户覆盖层已经接管了输入。
-        Dim.Data = new RectangleGeometry(new Rect(0, 0, frozen.PixelWidth / scale, frozen.PixelHeight / scale));
+        ResetSelection();
 
         Loaded += OnLoaded;
         PreviewKeyDown += OnPreviewKeyDown;
@@ -60,12 +62,28 @@ public partial class CaptureOverlay : Window
         };
     }
 
-    /// <summary>模态显示覆盖层；用户框选返回裁剪结果，取消（Esc/右键/空选区）返回 null。</summary>
+    /// <summary>
+    /// 模态显示覆盖层；用户框选返回裁剪结果，Esc/右键取消返回 null。
+    /// 小于 4px 的空拖会被忽略，覆盖层留在原地等下一次拖。
+    /// </summary>
     public BitmapSource? ShowDialogAndCapture()
     {
         _result = null;
         ShowDialog();
         return _result;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+
+        // 只加 WS_EX_TOOLWINDOW（不列进 Alt+Tab / 任务切换器），刻意不加 WS_EX_NOACTIVATE：
+        // 覆盖层要靠键盘焦点收 Esc，不能激活就没法取消。
+        // Alt+Tab 的登记发生在窗口显示之前，所以这个标志必须在 ShowDialog 之前设好。
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        NativeMethods.SetWindowLongPtr(
+            hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex | NativeMethods.WS_EX_TOOLWINDOW));
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -86,6 +104,8 @@ public partial class CaptureOverlay : Window
         if (_dragging) return;
         _dragging = true;
         _startPx = ToPx(e.GetPosition(Root));
+        // 新的一次拖选从空白开始，不沿用上一次留下的框（包括空拖之后残留的）。
+        ResetSelection();
         CaptureMouse();
         e.Handled = true;
     }
@@ -93,8 +113,19 @@ public partial class CaptureOverlay : Window
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (!_dragging) return;
+        // 左键还必须真的按着：鼠标捕获可能已经丢了（Alt+Tab、别的窗口 SetCapture、UAC 弹窗），
+        // 只信 _dragging 的话选区会跟着不按键的光标跑，下一次零星的松开还会提交出一个假矩形。
+        if (!_dragging || e.LeftButton != MouseButtonState.Pressed) return;
         UpdateSelection(e.GetPosition(Root));
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (!_dragging) return;
+        // 拖到一半被打断：丢掉半成品选区，等用户重新拖。
+        _dragging = false;
+        ResetSelection();
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -105,7 +136,12 @@ public partial class CaptureOverlay : Window
         // 收尾也要更新：消息队列可能把最后一次 move 合并掉，只按 up 的位置重新算一遍。
         UpdateSelection(e.GetPosition(Root));
         if (IsMouseCaptured) ReleaseMouseCapture();
-        if (!SelectionMath.IsUsable(_selection)) { Cancel(); return; }
+        if (!SelectionMath.IsUsable(_selection))
+        {
+            // 空拖/误点：只有 Esc 和右键能取消整个截图，这里留在覆盖层里等下一次拖。
+            ResetSelection();
+            return;
+        }
         Commit();
     }
 
@@ -150,6 +186,16 @@ public partial class CaptureOverlay : Window
         SizeTag.Visibility = Visibility.Visible;
         Canvas.SetLeft(SizeTag, Math.Max(0, sel.X));
         Canvas.SetTop(SizeTag, Math.Max(0, sel.Y - 26));
+    }
+
+    /// <summary>丢弃当前选区，回到「整屏压暗、没有洞」的初始画面。</summary>
+    private void ResetSelection()
+    {
+        _selection = default;
+        Sel.Visibility = Visibility.Collapsed;
+        SizeTag.Visibility = Visibility.Collapsed;
+        Dim.Data = new RectangleGeometry(
+            new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale));
     }
 
     private void Commit()
