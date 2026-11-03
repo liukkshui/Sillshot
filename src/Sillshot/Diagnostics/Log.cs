@@ -9,6 +9,7 @@ public static class Log
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sillshot", "logs");
 
     public static void Info(string message) => Write("INFO", message);
+    public static void Debug(string message) => Write("DEBUG", message);
     public static void Error(string message, Exception? ex = null) =>
         Write("ERROR", ex is null ? message : $"{message}{Environment.NewLine}{ex}");
 

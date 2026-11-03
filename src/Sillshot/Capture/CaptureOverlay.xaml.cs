@@ -1,0 +1,184 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Sillshot.Core;
+using Sillshot.Diagnostics;
+
+namespace Sillshot.Capture;
+
+/// <summary>
+/// 冻结帧覆盖层：把抓下来的整块虚拟屏铺满每个显示器，让用户拖一个矩形，返回裁好的位图。
+///
+/// 坐标约定：<c>_frozen</c> 是**物理像素**，窗口 Left/Top/Width/Height 与鼠标事件是 **DIP**。
+/// 因此 <c>_selection</c>/<c>_startPx</c> 一律存物理像素（CroppedBitmap 要的就是像素），
+/// 只在两个边界换算：鼠标事件 DIP→px（乘 scale）、绘制与窗口几何 px→DIP（除 scale）。
+/// 不这么做的话 125% 缩放下覆盖层会大 1.25 倍、选区整体错位。
+///
+/// 单屏缩放假设：整个虚拟屏共用一个 scale。混合 DPI 的多屏没法用单个覆盖层同时对齐两套
+/// 比例，Task 11 的按屏覆盖层会取代这里。
+/// </summary>
+public partial class CaptureOverlay : Window
+{
+    private readonly BitmapSource _frozen;
+    private readonly double _scale;
+    private bool _dragging;
+    private Point _startPx;
+    private Int32Rect _selection;
+    private BitmapSource? _result;
+
+    /// <param name="frozen">冻结后的物理像素位图（BGRA32，@96 DPI 元数据）。</param>
+    /// <param name="originX">虚拟屏左上角的物理像素 X（多屏时可能为负）。</param>
+    /// <param name="originY">虚拟屏左上角的物理像素 Y。</param>
+    /// <param name="scale">显示器的 dpi/96；覆盖层用它把物理像素换成 DIP。</param>
+    public CaptureOverlay(BitmapSource frozen, int originX, int originY, double scale)
+    {
+        if (!(scale > 0) || double.IsInfinity(scale))
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "缩放比例必须是正数");
+
+        InitializeComponent();
+        _frozen = frozen;
+        _scale = scale;
+        Frozen.Source = frozen;
+
+        // 物理像素 → DIP。WindowStartupLocation 必须是 Manual，否则会被系统摆到居中/默认位置。
+        Left = originX / scale;
+        Top = originY / scale;
+        Width = frozen.PixelWidth / scale;
+        Height = frozen.PixelHeight / scale;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+
+        // 一进来就整屏压暗：冻结帧本身不动，只是告诉用户覆盖层已经接管了输入。
+        Dim.Data = new RectangleGeometry(new Rect(0, 0, frozen.PixelWidth / scale, frozen.PixelHeight / scale));
+
+        Loaded += OnLoaded;
+        PreviewKeyDown += OnPreviewKeyDown;
+        Closed += (_, _) =>
+        {
+            if (IsMouseCaptured) ReleaseMouseCapture();
+        };
+    }
+
+    /// <summary>模态显示覆盖层；用户框选返回裁剪结果，取消（Esc/右键/空选区）返回 null。</summary>
+    public BitmapSource? ShowDialogAndCapture()
+    {
+        _result = null;
+        ShowDialog();
+        return _result;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        Activate();
+        Focus();
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        if (Math.Abs(dpi.DpiScaleX - _scale) > 0.01)
+            Log.Error($"覆盖层 DPI 不一致：窗口={dpi.DpiScaleX:F3} 传入={_scale:F3}，选区会偏移");
+        Log.Debug($"覆盖层 {_frozen.PixelWidth}x{_frozen.PixelHeight}px scale={_scale:F3} " +
+                  $"窗口={Left:F1},{Top:F1} {Width:F1}x{Height:F1}dip");
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (_dragging) return;
+        _dragging = true;
+        _startPx = ToPx(e.GetPosition(Root));
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!_dragging) return;
+        UpdateSelection(e.GetPosition(Root));
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (!_dragging) return;
+        _dragging = false;
+        // 收尾也要更新：消息队列可能把最后一次 move 合并掉，只按 up 的位置重新算一遍。
+        UpdateSelection(e.GetPosition(Root));
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (!SelectionMath.IsUsable(_selection)) { Cancel(); return; }
+        Commit();
+    }
+
+    /// <summary>右键取消（brief Step 7）。</summary>
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonUp(e);
+        e.Handled = true;
+        Cancel();
+    }
+
+    private void UpdateSelection(Point dip)
+    {
+        var px = ToPx(dip);
+        var rect = SelectionMath.Normalize((int)_startPx.X, (int)_startPx.Y, (int)px.X, (int)px.Y);
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) rect = SelectionMath.Square(rect);
+        _selection = SelectionMath.Clamp(rect, _frozen.PixelWidth, _frozen.PixelHeight);
+        RenderSelection();
+    }
+
+    /// <summary>DIP → 物理像素。鼠标位置从这个边界进入像素世界。</summary>
+    private Point ToPx(Point dip) => new(dip.X * _scale, dip.Y * _scale);
+
+    private void RenderSelection()
+    {
+        // 物理像素 → DIP。画布上的所有元素都活在 DIP 里。
+        var sel = new Rect(_selection.X / _scale, _selection.Y / _scale,
+            _selection.Width / _scale, _selection.Height / _scale);
+
+        Sel.Visibility = Visibility.Visible;
+        Sel.Width = sel.Width;
+        Sel.Height = sel.Height;
+        Canvas.SetLeft(Sel, sel.X);
+        Canvas.SetTop(Sel, sel.Y);
+
+        // 暗幕用 EvenOdd 在整屏矩形里挖掉选区：洞里的冻结帧保持原样，洞外压暗。
+        Dim.Data = new RectangleGeometry(
+                new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale))
+            .WithHole(sel);
+
+        SizeText.Text = $"{_selection.Width} × {_selection.Height}";
+        SizeTag.Visibility = Visibility.Visible;
+        Canvas.SetLeft(SizeTag, Math.Max(0, sel.X));
+        Canvas.SetTop(SizeTag, Math.Max(0, sel.Y - 26));
+    }
+
+    private void Commit()
+    {
+        // _selection 已经是裁过边界的物理像素矩形，CroppedBitmap 不会再越界。
+        var result = new CroppedBitmap(_frozen, _selection);
+        result.Freeze();
+        _result = result;
+        Log.Debug($"选区 {_selection.X},{_selection.Y} {_selection.Width}x{_selection.Height}px");
+        Close();
+    }
+
+    private void Cancel()
+    {
+        _result = null;
+        Close();
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Cancel();
+        }
+        else if (e.Key == Key.Enter && SelectionMath.IsUsable(_selection))
+        {
+            e.Handled = true;
+            Commit();
+        }
+    }
+}

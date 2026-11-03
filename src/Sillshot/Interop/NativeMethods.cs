@@ -56,4 +56,26 @@ internal static class NativeMethods
 
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+
+    // ---- DPI：冻结帧是物理像素，WPF 几何是 DIP，换算比例只能在显示器上问 ----
+
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr monitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>等下一次 DWM 合成完成。隐藏自己的窗口后立刻抓屏时用，防止抓到旧帧。</summary>
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmFlush();
 }
