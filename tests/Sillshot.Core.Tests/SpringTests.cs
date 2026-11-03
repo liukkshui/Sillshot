@@ -1,0 +1,36 @@
+using Sillshot.Core;
+using Xunit;
+
+public class SpringTests
+{
+    [Fact]
+    public void SettlesAtTarget()
+    {
+        var s = new Spring(0) { Target = 300 };
+        var t = 0.0;
+        while (!s.Step(1.0 / 120.0) && t < 3.0) t += 1.0 / 120.0;
+        Assert.True(t < 1.5, $"settled too late: {t:F2}s");
+        Assert.Equal(300, s.Value, 1);
+    }
+
+    [Fact]
+    public void OvershootIsBounded()
+    {
+        var s = new Spring(0) { Target = 300 };
+        var max = 0.0;
+        for (var i = 0; i < 400; i++)
+        {
+            s.Step(1.0 / 120.0);
+            max = Math.Max(max, s.Value);
+        }
+        Assert.InRange(max, 300, 345); // 允许 15% 过冲，不能颠出屏幕
+    }
+
+    [Fact]
+    public void ClampsLargeDt()
+    {
+        var s = new Spring(0) { Target = 300 };
+        s.Step(5.0); // 断点后的大 dt 不能让位置瞬移
+        Assert.True(s.Value <= 300);
+    }
+}

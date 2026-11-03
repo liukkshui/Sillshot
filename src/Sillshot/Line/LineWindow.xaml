@@ -1,0 +1,15 @@
+<Window x:Class="Sillshot.Line.LineWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True" ShowActivated="False"
+        ResizeMode="NoResize" Height="220">
+    <Grid x:Name="Root" RenderTransformOrigin="0,0">
+        <Grid.RenderTransform>
+            <TranslateTransform x:Name="Slide" Y="-220"/>
+        </Grid.RenderTransform>
+        <Border x:Name="Backdrop" Background="#E6101014" CornerRadius="0,0,18,18">
+            <Canvas x:Name="Stage" ClipToBounds="True"/>
+        </Border>
+    </Grid>
+</Window>
