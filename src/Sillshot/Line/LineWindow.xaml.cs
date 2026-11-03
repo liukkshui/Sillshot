@@ -9,7 +9,6 @@ using Sillshot.Core;
 using Sillshot.Diagnostics;
 using Sillshot.Interop;
 using Sillshot.Services;
-using Forms = System.Windows.Forms;
 
 namespace Sillshot.Line;
 
@@ -52,17 +51,32 @@ public partial class LineWindow : Window
     private double _regionSlideY = double.NaN;
     private HwndSource? _source;
     private bool _closed;
+    private int _loggedPegCount = -1;
+    private double _loggedWidth = -1;
 
     public bool IsOpen { get; private set; }
 
-    public LineWindow(Forms.Screen screen, ShotStore store)
+    /// <summary>本窗口所在显示器的物理边界与缩放；DPI/拓扑变化后由 ScreenManager 或 OnDpiChanged 更新。</summary>
+    public ScreenGeometry Geometry { get; private set; }
+
+    /// <summary>ScreenManager 填的显示器标识，只用于日志与重建时保持展开状态。</summary>
+    public string DeviceName { get; init; } = "";
+
+    /// <summary>主屏那条线才响应托盘的“显示/隐藏”。</summary>
+    public bool IsPrimary { get; init; }
+
+    public LineWindow(ScreenGeometry geometry, ShotStore store)
     {
         InitializeComponent();
         _store = store;
-        Left = screen.Bounds.Left;
-        Top = screen.Bounds.Top;
-        Width = screen.Bounds.Width;
-        Height = LineHeight;
+        Geometry = geometry;
+
+        // WPF 的 Left/Top/Width/Height 全是 DIP，这里只当作创建窗口时的提示；
+        // 真实外框在 SourceInitialized 里用 SetWindowPos 按物理像素钉死。
+        Left = geometry.Left / geometry.Scale;
+        Top = geometry.Top / geometry.Scale;
+        Width = geometry.DipWidth;
+        Height = geometry.DipHeight;
         Slide.Y = -LineHeight;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
@@ -77,18 +91,27 @@ public partial class LineWindow : Window
             WindowChrome.MakeToolWindow(this);
             _source = (HwndSource)PresentationSource.FromVisual(this)!;
             _source.AddHook(NoActivateHook);
+            ApplyPlacement(log: true);
+            ApplyRegion();
         };
 
-        // 窗口关掉后 timer 不能再碰已经拆掉的视觉树（Task 8/11 会重建条子）。
+        // SourceInitialized 之后 WPF 还可能按自己的 DIP 尺寸再摆一次；Loaded 是最后一次纠偏。
+        Loaded += (_, _) =>
+        {
+            ApplyPlacement(log: true);
+            LayoutPegs();
+        };
+
+        // 窗口关掉后 timer 不能再碰已经拆掉的视觉树（重建时会换新条子）。
         Closed += (_, _) =>
         {
+            if (_closed) return;
             _closed = true;
             _ticker.Stop();
             _ticker.Tick -= OnTick;
-            _store.Changed -= OnStoreChanged;
-            ShotDragService.DragStarted -= OnDragStarted;
-            ShotDragService.DragEnded -= OnDragEnded;
+            UnsubscribeStore();
             _source?.RemoveHook(NoActivateHook);
+            _source = null;
         };
 
         Stage.Children.Add(_rope);
@@ -96,6 +119,77 @@ public partial class LineWindow : Window
         ShotDragService.DragStarted += OnDragStarted;
         ShotDragService.DragEnded += OnDragEnded;
         RebuildPegs();
+    }
+
+    /// <summary>
+    /// 重建/退出时关掉窗口。从未 Show 过的窗口没有 HWND，直接退订即可，
+    /// 避免对未创建的窗口调用 Close()。
+    /// </summary>
+    public void Dispose()
+    {
+        if (_closed) return;
+        if (IsLoaded || IsVisible)
+        {
+            Close();   // Closed 处理器负责清理
+            return;
+        }
+
+        _closed = true;
+        _ticker.Stop();
+        _ticker.Tick -= OnTick;
+        UnsubscribeStore();
+        _source?.RemoveHook(NoActivateHook);
+        _source = null;
+    }
+
+    private void UnsubscribeStore()
+    {
+        _store.Changed -= OnStoreChanged;
+        ShotDragService.DragStarted -= OnDragStarted;
+        ShotDragService.DragEnded -= OnDragEnded;
+    }
+
+    /// <summary>
+    /// 把窗口外框钉成显示器的物理像素矩形。WPF 的 DIP 尺寸不乘缩放；
+    /// 只有这里用物理像素，且在 SourceInitialized / Loaded / DPI 变化后都要重新钉。
+    /// </summary>
+    private void ApplyPlacement(bool log)
+    {
+        if (_closed || _source is null) return;
+        var hwnd = _source.Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var g = Geometry;
+        var ok = NativeMethods.SetWindowPos(
+            hwnd, NativeMethods.HWND_TOPMOST,
+            g.Left, g.Top, g.Width, g.Height,
+            NativeMethods.SWP_NOACTIVATE);
+
+        if (!log) return;
+
+        NativeMethods.GetWindowRect(hwnd, out var rect);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        Log.Info(
+            $"line 放置 device={DeviceName} bounds={g.PhysicalBounds} " +
+            $"rect={rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top} " +
+            $"actual={ActualWidth:0.##}x{ActualHeight:0.##}dip dpi={dpi.DpiScaleX:0.###} ok={ok}");
+    }
+
+    /// <summary>缩放变化：物理边界不变，DIP 尺寸和物理外框都要按新缩放重算。</summary>
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+
+        var scale = newDpi.DpiScaleX > 0 ? newDpi.DpiScaleX : Geometry.Scale;
+        Geometry = Geometry.WithScale(scale);
+        Width = Geometry.DipWidth;
+        Height = Geometry.DipHeight;
+        Log.Info($"line DPI 变化 device={DeviceName} {oldDpi.DpiScaleX:0.###}→{newDpi.DpiScaleX:0.###} " +
+                 $"dip={Width:0.##}x{Height:0.##}");
+
+        ApplyPlacement(log: true);
+        LayoutPegs();   // 内含 ApplyRegion
+        ApplyRegion();
     }
 
     private void OnStoreChanged(object? sender, EventArgs e)
@@ -186,6 +280,7 @@ public partial class LineWindow : Window
             _rope.Layout(width, Array.Empty<double>());
             UpdateChrome();
             ApplyRegion();
+            LogPegLayout(width);
             return;
         }
 
@@ -210,6 +305,20 @@ public partial class LineWindow : Window
         _rope.Layout(width, centers);
         UpdateChrome();
         ApplyRegion();
+        LogPegLayout(width);
+    }
+
+    /// <summary>相框数量或条子宽度变化时记一行，方便从日志核对“都在屏内”。</summary>
+    private void LogPegLayout(double width)
+    {
+        if (_ordered.Count == _loggedPegCount && Math.Abs(width - _loggedWidth) <= 0.5) return;
+        _loggedPegCount = _ordered.Count;
+        _loggedWidth = width;
+        var right = _ordered.Count > 0
+            ? _ordered.Max(p => Canvas.GetLeft(p) + p.Width)
+            : 0;
+        Log.Info($"line 相框布局 device={DeviceName} n={_ordered.Count} " +
+                 $"width={width:0.##}dip right={right:0.##}dip");
     }
 
     /// <summary>
@@ -430,6 +539,14 @@ public partial class LineWindow : Window
     {
         base.OnRenderSizeChanged(info);
         LayoutPegs();
+
+        // WM_DPICHANGED 会让 WPF 按建议矩形改物理尺寸；若 DIP 尺寸偏离整块屏，重新钉死外框。
+        if (_closed || _source is null || (!IsLoaded && !IsVisible)) return;
+        if (Math.Abs(ActualWidth - Geometry.DipWidth) > 0.5 ||
+            Math.Abs(ActualHeight - Geometry.DipHeight) > 0.5)
+        {
+            ApplyPlacement(log: false);
+        }
     }
 
     private void OnTick(object? sender, EventArgs e)
@@ -467,6 +584,20 @@ public partial class LineWindow : Window
         if (!IsVisible) Show();
         _spring.Target = 0;
         StartTicking();
+    }
+
+    /// <summary>
+    /// 显示器重建后恢复「本来展开」的条子：直接出现在终点，不重播滑入动画，
+    /// 避免每次重建都闪一下或在屏幕上再滑一次。
+    /// </summary>
+    public void ShowRestored()
+    {
+        IsOpen = true;
+        _spring.JumpTo(0);
+        Slide.Y = 0;
+        _regionSlideY = double.NaN;
+        if (!IsVisible) Show();
+        ApplyRegion();
     }
 
     public void SlideOut()

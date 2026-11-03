@@ -10,6 +10,16 @@ internal static class NativeMethods
 
     public const int WM_HOTKEY = 0x0312;
 
+    // 显示器拓扑/分辨率变化。ScreenManager 用它配合 SystemEvents 做 300ms 防抖重建。
+    public const int WM_DISPLAYCHANGE = 0x007E;
+    // 系统参数变化（含显示缩放）。wParam 携带具体 SPI_*。
+    public const int WM_SETTINGCHANGE = 0x001A;
+    public const int SPI_SETLOGICALDPIOVERRIDE = 0x009F;
+
+    // 窗口外框只能用物理像素定位：WPF 的 Width/Height 是 DIP，绝不能乘缩放。
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public const uint SWP_NOACTIVATE = 0x0010;
+
     // 条子只在有相框的地方存在：窗口 region 决定“可见 + 可点”的形状。
     // WM_MOUSEACTIVATE 单独拦掉，点相框也不激活窗口。
     public const int WM_MOUSEACTIVATE = 0x0021;
@@ -27,6 +37,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    /// <summary>物理像素定位/定尺寸；条子和热区的真实外框只由它决定。</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     /// <summary>成功后 region 归系统所有（窗口销毁/换新 region 时释放），调用方不能再 DeleteObject。</summary>
     [DllImport("user32.dll")]
