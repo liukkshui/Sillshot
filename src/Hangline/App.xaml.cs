@@ -85,7 +85,11 @@ public partial class App : Application
     private void StartCapture()
     {
         // 覆盖层自己有消息泵，热键在覆盖层开着时还能再触发一次，先把重入挡住。
-        if (_capturing) return;
+        if (_capturing)
+        {
+            Log.Debug("截图进行中，忽略重复热键");
+            return;
+        }
         _capturing = true;
         var lineWasVisible = false;
         try
