@@ -295,6 +295,8 @@ public partial class LineWindow : Window
                 {
                     Tone = _tone
                 };
+                // 相框自己发起动画（往下拽、松手回弹）时，条子得把 ticker 拉起来。
+                peg.AnimationNeeded += StartTicking;
                 _pegById.Add(shot.Id, peg);
                 Stage.Children.Add(peg);
             }

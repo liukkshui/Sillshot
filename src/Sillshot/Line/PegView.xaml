@@ -3,8 +3,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ClipToBounds="False">
     <Grid x:Name="Body">
+        <!-- 先绕夹子旋转（摆动），再整体下移（往下拽）。顺序不能反：
+             平移放在旋转之后，拽的方向才是屏幕竖直方向，不会随摆动歪掉。 -->
         <Grid.RenderTransform>
-            <RotateTransform x:Name="Sway" Angle="0"/>
+            <TransformGroup>
+                <RotateTransform x:Name="Sway" Angle="0"/>
+                <TranslateTransform x:Name="Pull" Y="0"/>
+            </TransformGroup>
         </Grid.RenderTransform>
 
         <!-- 相框：内描边 + 玻璃感底 + 图片。阴影由 code-behind 按"悬浮高度"实时调。 -->

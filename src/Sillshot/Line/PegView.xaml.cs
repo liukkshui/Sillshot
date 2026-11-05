@@ -32,6 +32,18 @@ public partial class PegView : UserControl
 
     private const int LongPressMilliseconds = 550;
 
+    /// <summary>挂上时的起始摆角（度）。越大晃得越夸张。</summary>
+    private const double DropStartAngle = 15;
+
+    /// <summary>挂上时的初始角速度，给摆动一点"惯性"，不然只是单摆回落。</summary>
+    private const double DropKickVelocity = 26;
+
+    /// <summary>往下拽的判定距离（DIP）：超过它才真的开始拖出。</summary>
+    private const double PullReleaseDistance = 34;
+
+    /// <summary>最多能往下拽多远（DIP）：再多也不继续下坠，免得相框飞走。</summary>
+    private const double PullMaxDistance = 90;
+
     // 夹子/相框的明暗两套配色：深色桌面配亮色，浅色桌面配深色。
     private static readonly Brush PinnedClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xB1, 0x4E)));
     private static readonly Brush LightClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF2)));
@@ -49,7 +61,16 @@ public partial class PegView : UserControl
     private static readonly Brush GreyFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x55, 0xC8, 0xC8, 0xD0)));
     private static readonly Brush GreyFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0x80, 0x80, 0x88)));
 
-    private readonly Spring _sway = new(0) { Damping = 12, Stiffness = 90 };
+    // 摆动弹簧：阻尼压到 8（ζ≈0.42），挂上后会来回晃 3~4 次再停，像真衣服。
+    // 原来 Damping=12（ζ≈0.63）只晃一下就停，看着像"贴上去"而不是"挂上去"。
+    private readonly Spring _sway = new(0) { Damping = 8, Stiffness = 90 };
+
+    // 往下拽的弹簧：独立于摆动。按下往下拉时它跟着走，松手回弹。
+    // 阻尼稍大（ζ≈0.7），回弹干脆利落、不来回晃太久。
+    private readonly Spring _pullSpring = new(0) { Damping = 18, Stiffness = 120 };
+
+    /// <summary>摆动是否已停稳（LineWindow 的 ticker 靠它判断何时可以停）。</summary>
+    private bool _settled = true;
     private readonly ShotStore _store;
     private readonly Guid _shotId;
     private readonly DispatcherTimer _longPress;
@@ -207,12 +228,23 @@ public partial class PegView : UserControl
 
             var delta = e.GetPosition(this) - _pressPoint;
 
+            // 往下拽：鼠标往下拉，相框跟着下坠一段（最多 PullMaxDistance）。
+            // 这是"物理拽动"——相框被绳子牵着往下沉，而不是硬跟光标。
+            ApplyPull(delta.Y);
+
             // 拖动时的"惯性倾斜"：相框顺着移动方向歪一点，像被拖拽的惯性带偏。
-            // 只在还没到拖出阈值前做——真开始拖出后鼠标会离开窗口，这里就没输入了。
             ApplyDragTilt(delta.X);
 
             if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                 Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance)
+            {
+                return;
+            }
+
+            // 只有"往下拽够远"才真的拖出。横向甩动或轻微抖动不触发，
+            // 否则轻点一下相框就会飞出去——这是往下拽这个交互的关键。
+            if (delta.Y < PullReleaseDistance &&
+                Math.Abs(delta.X) < PullReleaseDistance)
             {
                 return;
             }
@@ -456,69 +488,135 @@ public partial class PegView : UserControl
         return (Math.Max(1, pixelWidth * scale), Math.Max(1, pixelHeight * scale));
     }
 
-    /// <summary>新截图落下：从 -8° 回弹到 0°。</summary>
+    /// <summary>
+    /// 新截图落下：像真衣服挂在绳上那样，来回晃几下再停。
+    ///
+    /// 靠三个参数凑出手感：
+    /// - 起始角度 15°（够明显，让人看见"它被挂上去了"）
+    /// - 阻尼比调低（_sway 的 Damping 用 8，Stiffness 90 → ζ≈0.42），会来回摆 3~4 次
+    /// - 目标保持 0（绳子在中间）
+    /// 每帧由 LineWindow 的 ticker 推进，直到振幅进入静止阈值。
+    /// </summary>
     public void PlayDrop()
     {
-        _sway.JumpTo(-8);
+        _dragged = false;
+        _pullSpring.JumpTo(0);
+        Pull.Y = 0;
+
+        // 起手给一个"被挂歪"的角度 + 一个小角速度，两个一起才有衣服那种惯性。
+        _sway.JumpTo(-DropStartAngle);
         _sway.Target = 0;
-        // 立刻把角度写进视觉：否则第一帧会先直着出现，再跳到 -8°。
+        _sway.Kick(DropKickVelocity);
+
+        // 立刻写进视觉：否则第一帧会先直着出现，再跳到起始角。
         Sway.Angle = _sway.Value;
+        UpdateShadowFromSway(_sway.Value);
+        _settled = false;
     }
 
     public void Nudge(double velocity) => _sway.Kick(velocity);
 
-    /// <summary>推进一帧并把角度写进视觉；返回 true 表示已经停稳。</summary>
+    /// <summary>
+    /// 推进一帧：摆动 + 下拽两个弹簧都算，再把值写进视觉。
+    /// 返回 true 表示两个都已停稳（LineWindow 的 ticker 靠这个判断何时可以停）。
+    /// </summary>
     public bool StepSway(double dt)
     {
-        var settled = _sway.Step(dt);
+        var swaySettled = _sway.Step(dt);
+        var pullSettled = _pullSpring.Step(dt);
+
         Sway.Angle = _sway.Value;
+        Pull.Y = _pullSpring.Value;
         UpdateShadowFromSway(_sway.Value);
-        return settled;
+
+        _settled = swaySettled && pullSettled;
+        return _settled;
+    }
+
+    /// <summary>摆动静止判定的只读快照，供 LineWindow 布局时参考。</summary>
+    public bool IsSettled => _settled;
+
+    /// <summary>
+    /// 需要推进动画时通知宿主（LineWindow）启动 ticker。
+    /// 拖动下拽/松手回弹发生在条子静止之后，此时 ticker 已停，没人推进弹簧；
+    /// 没有这个回调，相框会卡在下坠位置不动。
+    /// </summary>
+    public event Action? AnimationNeeded;
+
+    private void RequestAnimation()
+    {
+        _settled = false;
+        AnimationNeeded?.Invoke();
     }
 
     /// <summary>
-    /// 阴影跟着"摆动"走：相框往哪边荡，影子就朝反方向偏、并在荡得快时更糊。
+    /// 阴影跟着"摆动 + 下拽"走：
+    /// - 摆动：相框往哪边荡，影子朝反方向偏、荡得快时更糊
+    /// - 下拽：越往下沉，影子越散、越淡（像离桌面越来越远）
     ///
-    /// 这是廉价的拟物：真要做投影分离相位得渲染一个渐变，这里只调 DropShadowEffect 的
-    /// Direction/ShadowDepth/BlurRadius，成本为零，视觉上足够让相框"离屏幕有距离"。
-    /// 角度每度 ≈ 0.35 阴影位移、0.15 模糊增量，上限压住，免得大角度时糊成一团。
+    /// 真做投影分离相位得渲染渐变，这里只调 DropShadowEffect 的三个参数，
+    /// 成本为零，视觉上足够让相框"离屏幕有距离"。
     /// </summary>
     private void UpdateShadowFromSway(double angle)
     {
-        var magnitude = Math.Min(Math.Abs(angle), 12.0);
+        var magnitude = Math.Min(Math.Abs(angle), 15.0);
+        var pullRatio = Math.Clamp(_pullSpring.Value / PullMaxDistance, 0.0, 1.0);
 
         // 影子方向：相框往左荡（angle<0）时影子偏右，反之偏左。
-        FrameShadow.Direction = angle < 0 ? 270 + 12 * (magnitude / 12.0) : 270 - 12 * (magnitude / 12.0);
-        FrameShadow.ShadowDepth = 6 + 3.5 * (magnitude / 12.0);
-        FrameShadow.BlurRadius = 24 + 6 * (magnitude / 12.0);
+        FrameShadow.Direction = angle < 0 ? 270 + 12 * (magnitude / 15.0) : 270 - 12 * (magnitude / 15.0);
+
+        // 深度/模糊：摆动贡献大头，下拽再叠加一点"下沉感"。
+        FrameShadow.ShadowDepth = 6 + 4.0 * (magnitude / 15.0) + 3.0 * pullRatio;
+        FrameShadow.BlurRadius = 24 + 8 * (magnitude / 15.0) + 6 * pullRatio;
+        FrameShadow.Opacity = 0.35 - 0.10 * pullRatio;
 
         // 夹子影子变化小得多：它贴着绳子，几乎不动。
-        ClipShadow.Opacity = 0.28 + 0.06 * (magnitude / 12.0);
+        ClipShadow.Opacity = 0.28 + 0.06 * (magnitude / 15.0);
     }
 
     /// <summary>
-    /// 按压拖动时把相框顺着水平位移方向掰一点（最大 6°），松手/取消时弹回 0°。
-    /// 这是"惯性"的廉价近似：不做真正的物理积分，只按位移量线性映射，
-    /// 手感上足够让相框看起来像被拖着走而不是死贴着光标。
+    /// 往下拽：鼠标下移 → 相框跟着下沉，但有上限、有滞后感。
+    ///
+    /// 只跟向下（deltaY &gt; 0）；往上推不动它，因为衣服挂绳上不会被往上顶。
+    /// 下坠量按 0.55 折算：光标走 100px、相框沉 55px，比硬跟更有"被绳子牵住"的感觉。
+    /// </summary>
+    private void ApplyPull(double offsetY)
+    {
+        if (offsetY <= 0)
+        {
+            // 往上/没动：让弹簧把相框拉回绳子位置
+            _pullSpring.Target = 0;
+            return;
+        }
+
+        var target = Math.Min(offsetY * 0.55, PullMaxDistance);
+        _pullSpring.Target = target;
+        RequestAnimation();
+    }
+
+    /// <summary>
+    /// 按压拖动时把相框顺着水平位移方向掰一点（最大 8°），松手/取消时弹回。
+    /// 配合下拽一起用：往下拽时相框略微前倾，像被手指捏着往下拉。
     /// </summary>
     private void ApplyDragTilt(double offsetX)
     {
-        const double maxTiltDeg = 6.0;
+        const double maxTiltDeg = 8.0;
         const double fullTiltAtPx = 40.0;
 
         var normalized = Math.Clamp(offsetX / fullTiltAtPx, -1.0, 1.0);
-        var tilt = -normalized * maxTiltDeg;   // 往右拖 → 相框顺时针歪，像被右手拽
-        Sway.Angle = tilt;
-        UpdateShadowFromSway(tilt);
+        Sway.Angle = -normalized * maxTiltDeg;   // 往右拖 → 相框顺时针歪
+        UpdateShadowFromSway(Sway.Angle);
     }
 
-    private void ClearDragTilt()
+    /// <summary>松手/取消：下拽和倾斜都交给弹簧回弹，不是瞬间归位。</summary>
+    private void ReleasePullAndTilt()
     {
-        if (Sway.Angle == 0) return;
-        _sway.JumpTo(0);
-        Sway.Angle = 0;
-        UpdateShadowFromSway(0);
+        _pullSpring.Target = 0;
+        _sway.Target = 0;
+        RequestAnimation();
     }
+
+    private void ClearDragTilt() => ReleasePullAndTilt();
 
     private static Brush Freeze(SolidColorBrush brush)
     {
