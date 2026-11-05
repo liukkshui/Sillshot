@@ -43,7 +43,7 @@ public class ScreenGeometryTests
         var placement = g.PlacementRect(3);
         Assert.Equal(1920, placement.Left);
         Assert.Equal(4480, placement.Right);
-        Assert.Equal(5, placement.Height); // 3 DIP * 1.5 = 4.5 px，向上取整
+        Assert.Equal(5, placement.Height); // 3 DIP * 1.5 = 4.5 px，就近取整（.5 远离零）
     }
 
     [Fact]

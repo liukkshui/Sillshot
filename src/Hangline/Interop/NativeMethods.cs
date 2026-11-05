@@ -19,6 +19,7 @@ internal static class NativeMethods
     // 窗口外框只能用物理像素定位：WPF 的 Width/Height 是 DIP，绝不能乘缩放。
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_NOZORDER = 0x0004;
 
     // 条子只在有相框的地方存在：窗口 region 决定“可见 + 可点”的形状。
     // WM_MOUSEACTIVATE 单独拦掉，点相框也不激活窗口。
