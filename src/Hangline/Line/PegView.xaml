@@ -12,7 +12,14 @@
             <Border.Effect>
                 <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Color="Black"/>
             </Border.Effect>
-            <Image x:Name="Preview" Stretch="UniformToFill" Margin="3"/>
+            <Grid>
+                <Image x:Name="Preview" Stretch="UniformToFill" Margin="3"/>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
+                        Background="#66000000" CornerRadius="5" Padding="4,1,4,1">
+                    <TextBlock x:Name="SizeLabel" Text="0×0" FontFamily="Microsoft YaHei UI"
+                               FontSize="11" Foreground="#FFFFFF" IsHitTestVisible="False"/>
+                </Border>
+            </Grid>
         </Border>
         <Border x:Name="ClipRing" Width="14" Height="22" CornerRadius="4"
                 Background="#FFF2F2F2" VerticalAlignment="Top" HorizontalAlignment="Center"

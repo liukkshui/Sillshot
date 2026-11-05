@@ -188,7 +188,9 @@ public sealed class ScreenManager : IDisposable
             foreach (var screen in screens)
             {
                 var geometry = MonitorGeometry.For(screen);
-                var line = new LineWindow(geometry, _store)
+                // 每屏一条线 + 一个底板（视觉背景层）+ 一个顶边热区，三者同生同灭。
+                var backdrop = new BackdropWindow(geometry);
+                var line = new LineWindow(geometry, _store, backdrop)
                 {
                     DeviceName = screen.DeviceName,
                     IsPrimary = string.Equals(screen.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase),
