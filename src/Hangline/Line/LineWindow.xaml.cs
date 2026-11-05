@@ -442,14 +442,28 @@ public partial class LineWindow : Window
                 NativeMethods.DeleteObject(part);
             }
 
-            // 绳子横贯整条，必须给一条带子；相框各自一块（带摆动与阴影余量）。
+            // 绳子横贯整条，必须给一条带子；相框各自一块。
+            // 动画中按最坏情况留大边（相框会甩出去、会被往下拽），否则 region 会切掉它；
+            // 静止时收回紧边，免得一大块透明区域挡着下面的窗口点不到。
+            var animating = AnyPegAnimating();
             Add(0, RopeBandTop + slide, width, RopeBandBottom + slide);
             foreach (var peg in _ordered)
             {
                 var left = Canvas.GetLeft(peg);
                 var top = Canvas.GetTop(peg) + slide;
-                Add(left - RegionPadX, top - RegionPadTop,
-                    left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
+
+                if (animating)
+                {
+                    var anim = peg.AnimationBounds;
+                    Add(left + anim.Left, top + anim.Top,
+                        left + anim.Right, top + anim.Bottom);
+                }
+                else
+                {
+                    // 静止：相框正立，只需要一点点阴影余量。
+                    Add(left - RegionPadX, top - RegionPadTop,
+                        left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
+                }
             }
 
             // 拖出时垃圾桶顶掉撤销：两者永远只有一个可交互，region 也只放一个。
@@ -634,7 +648,9 @@ public partial class LineWindow : Window
         }
 
         // region 跟着滑动走：收起时窗口整块消失，展开时只留下相框和绳子。
-        if (double.IsNaN(_regionSlideY) || Math.Abs(Slide.Y - _regionSlideY) > 0.5)
+        // 动画期间还要每帧重算——region 的留白大小在动画中/静止后不一样，
+        // 只在 Slide 变化时才更新的话，摆完的紧留白要等下次滑动才生效。
+        if (double.IsNaN(_regionSlideY) || Math.Abs(Slide.Y - _regionSlideY) > 0.5 || AnyPegAnimating())
         {
             ApplyRegion();
         }
@@ -818,6 +834,16 @@ public partial class LineWindow : Window
     public new void Hide()
     {
         base.Hide();
+    }
+
+    /// <summary>是否有相框正在摆动/下拽（决定 region 用大留白还是紧留白）。</summary>
+    private bool AnyPegAnimating()
+    {
+        foreach (var peg in _ordered)
+        {
+            if (!peg.IsSettled) return true;
+        }
+        return false;
     }
 
     private void StartTicking()

@@ -33,16 +33,19 @@ public partial class PegView : UserControl
     private const int LongPressMilliseconds = 550;
 
     /// <summary>挂上时的起始摆角（度）。越大晃得越夸张。</summary>
-    private const double DropStartAngle = 15;
+    private const double DropStartAngle = 26;
 
     /// <summary>挂上时的初始角速度，给摆动一点"惯性"，不然只是单摆回落。</summary>
-    private const double DropKickVelocity = 26;
+    private const double DropKickVelocity = 52;
+
+    /// <summary>摆动允许达到的最大角度（度）。region 留白按它算，改大要同步。</summary>
+    public const double MaxSwayAngle = 30;
 
     /// <summary>往下拽的判定距离（DIP）：超过它才真的开始拖出。</summary>
-    private const double PullReleaseDistance = 34;
+    private const double PullReleaseDistance = 40;
 
     /// <summary>最多能往下拽多远（DIP）：再多也不继续下坠，免得相框飞走。</summary>
-    private const double PullMaxDistance = 90;
+    private const double PullMaxDistance = 150;
 
     // 夹子/相框的明暗两套配色：深色桌面配亮色，浅色桌面配深色。
     private static readonly Brush PinnedClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xB1, 0x4E)));
@@ -61,13 +64,13 @@ public partial class PegView : UserControl
     private static readonly Brush GreyFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x55, 0xC8, 0xC8, 0xD0)));
     private static readonly Brush GreyFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0x80, 0x80, 0x88)));
 
-    // 摆动弹簧：阻尼压到 8（ζ≈0.42），挂上后会来回晃 3~4 次再停，像真衣服。
-    // 原来 Damping=12（ζ≈0.63）只晃一下就停，看着像"贴上去"而不是"挂上去"。
-    private readonly Spring _sway = new(0) { Damping = 8, Stiffness = 90 };
+    // 摆动弹簧：阻尼压到 5.5（ζ≈0.29，明显欠阻尼），挂上后来回晃五六次才停。
+    // 刚性降到 70：摆得更慢、幅度更大，像厚衣服的惯性而不是薄纸片。
+    private readonly Spring _sway = new(0) { Damping = 5.5, Stiffness = 70 };
 
-    // 往下拽的弹簧：独立于摆动。按下往下拉时它跟着走，松手回弹。
-    // 阻尼稍大（ζ≈0.7），回弹干脆利落、不来回晃太久。
-    private readonly Spring _pullSpring = new(0) { Damping = 18, Stiffness = 120 };
+    // 往下拽的弹簧：独立于摆动。故意做软（刚性低、阻尼小），拉下去有"被重物坠着"的手感，
+    // 松手回弹时也会稍微冲过原位再落回。
+    private readonly Spring _pullSpring = new(0) { Damping = 11, Stiffness = 70 };
 
     /// <summary>摆动是否已停稳（LineWindow 的 ticker 靠它判断何时可以停）。</summary>
     private bool _settled = true;
@@ -90,6 +93,55 @@ public partial class PegView : UserControl
 
     /// <summary>相框本体相对 PegView 的矩形；命中测试/拖拽都以它为准。</summary>
     public Rect FrameBounds => new((Width - Frame.Width) / 2, FrameTop, Frame.Width, Frame.Height);
+
+    /// <summary>
+    /// 动画中相框**可能**扫过的范围（DIP，PegView 局部坐标）。
+    ///
+    /// 条子用窗口 region 裁出可见区域，region 太紧会把甩出去的相框切掉一半。
+    /// 放大摆动/下拽之后，必须按最坏情况留边：旋转到最大角度时相框角点甩出的距离，
+    /// 加上最多能往下拽的距离，再加阴影扩散。LineWindow 用这个矩形算 region 留白。
+    /// </summary>
+    public Rect AnimationBounds
+    {
+        get
+        {
+            // 以夹子中心为轴旋转，最大摆角时相框四角扫出的包围盒。
+            var rad = MaxSwayAngle * Math.PI / 180.0;
+            var pivotX = Width / 2;
+            var pivotY = ClipTop + ClipHeight / 2;
+
+            // 相框相对支点的四个角，逐个旋转后取包围盒。
+            var corners = new[]
+            {
+                new Point(FrameBounds.Left - pivotX, FrameBounds.Top - pivotY),
+                new Point(FrameBounds.Right - pivotX, FrameBounds.Top - pivotY),
+                new Point(FrameBounds.Left - pivotX, FrameBounds.Bottom - pivotY),
+                new Point(FrameBounds.Right - pivotX, FrameBounds.Bottom - pivotY),
+            };
+
+            var minX = double.MaxValue;
+            var maxX = double.MinValue;
+            var minY = double.MaxValue;
+            var maxY = double.MinValue;
+            foreach (var c in corners)
+            {
+                var x = c.X * Math.Cos(rad) - c.Y * Math.Sin(rad);
+                var y = c.X * Math.Sin(rad) + c.Y * Math.Cos(rad);
+                minX = Math.Min(minX, x);
+                maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y);
+                maxY = Math.Max(maxY, y);
+            }
+
+            // 回到 PegView 坐标，并补上下拽与阴影扩散的余量。
+            var shadowMargin = ShadowSide;
+            return new Rect(
+                pivotX + minX - shadowMargin,
+                pivotY + minY - shadowMargin,
+                (maxX - minX) + shadowMargin * 2,
+                (maxY - minY) + shadowMargin * 2 + PullMaxDistance);
+        }
+    }
 
     public double SwayAngle
     {
@@ -551,7 +603,7 @@ public partial class PegView : UserControl
 
     /// <summary>
     /// 阴影跟着"摆动 + 下拽"走：
-    /// - 摆动：相框往哪边荡，影子朝反方向偏、荡得快时更糊
+    /// - 摆动：相框往哪边荡，影子朝反方向偏、越荡越糊
     /// - 下拽：越往下沉，影子越散、越淡（像离桌面越来越远）
     ///
     /// 真做投影分离相位得渲染渐变，这里只调 DropShadowEffect 的三个参数，
@@ -559,19 +611,20 @@ public partial class PegView : UserControl
     /// </summary>
     private void UpdateShadowFromSway(double angle)
     {
-        var magnitude = Math.Min(Math.Abs(angle), 15.0);
+        var ratio = Math.Clamp(Math.Abs(angle) / MaxSwayAngle, 0.0, 1.0);
         var pullRatio = Math.Clamp(_pullSpring.Value / PullMaxDistance, 0.0, 1.0);
 
-        // 影子方向：相框往左荡（angle<0）时影子偏右，反之偏左。
-        FrameShadow.Direction = angle < 0 ? 270 + 12 * (magnitude / 15.0) : 270 - 12 * (magnitude / 15.0);
+        // 影子方向：相框往左荡（angle<0）时影子偏右，反之偏左。偏摆幅度拉大到 22°。
+        FrameShadow.Direction = angle < 0 ? 270 + 22 * ratio : 270 - 22 * ratio;
 
-        // 深度/模糊：摆动贡献大头，下拽再叠加一点"下沉感"。
-        FrameShadow.ShadowDepth = 6 + 4.0 * (magnitude / 15.0) + 3.0 * pullRatio;
-        FrameShadow.BlurRadius = 24 + 8 * (magnitude / 15.0) + 6 * pullRatio;
-        FrameShadow.Opacity = 0.35 - 0.10 * pullRatio;
+        // 深度/模糊/浓度：摆动是主项，下拽再叠一层"沉下去"的感觉。
+        FrameShadow.ShadowDepth = 5 + 16 * ratio + 8 * pullRatio;
+        FrameShadow.BlurRadius = 22 + 26 * ratio + 18 * pullRatio;
+        FrameShadow.Opacity = 0.42 + 0.18 * ratio - 0.20 * pullRatio;
 
-        // 夹子影子变化小得多：它贴着绳子，几乎不动。
-        ClipShadow.Opacity = 0.28 + 0.06 * (magnitude / 15.0);
+        // 夹子影子也放大一点，否则相框影子很重、夹子却很轻，看着不配套。
+        ClipShadow.Opacity = 0.30 + 0.14 * ratio;
+        ClipShadow.BlurRadius = 6 + 5 * ratio;
     }
 
     /// <summary>
@@ -589,7 +642,8 @@ public partial class PegView : UserControl
             return;
         }
 
-        var target = Math.Min(offsetY * 0.55, PullMaxDistance);
+        // 跟得更实（0.78）：原来 0.55 太"粘"，看不出是在被拽。
+        var target = Math.Min(offsetY * 0.78, PullMaxDistance);
         _pullSpring.Target = target;
         RequestAnimation();
     }
