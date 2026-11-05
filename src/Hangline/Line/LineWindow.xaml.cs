@@ -20,6 +20,13 @@ public partial class LineWindow : Window
     // 注意这是鼠标离开的收起延迟，与热区呼出/展开的 dwell 150ms 是两回事，别混。
     private const int RetractDelayMs = 400;
 
+    /// <summary>
+    /// 条子刚展开后的"别急着收起"宽限期（毫秒）。
+    /// 截图后条子是程序自动弹的，这一刻光标还在拖框那里、必然不在条子上；
+    /// 没有这个宽限期，自动收起会在 400ms 后立刻把刚截的图收走。
+    /// </summary>
+    private const int ExpandGraceMs = 1500;
+
     // 夹子占 19..41、绳线在 26..32：给 16..44 一条横贯全宽的“绳子带”，
     // 否则窗口 region 会把绳子和夹子裁掉，绳子只在相框后面露一截。
     private const double RopeBandTop = 16;
@@ -49,12 +56,16 @@ public partial class LineWindow : Window
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight };
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
+    /// <summary>常驻的光标轮询：条子静止时 ticker 会停，但"移开就收起"必须一直盯。</summary>
+    private readonly DispatcherTimer _cursorWatch;
     private DateTime _lastTick;
     private Guid _lastNewestId;
     private int _lastCount = -1;
     private bool _rebuildQueued;
     private bool _dragActive;
     private double _regionSlideY = double.NaN;
+    /// <summary>这次展开开始的时间戳（Environment.TickCount64）：配合自动收起的宽限期。</summary>
+    private long _openedAtTick;
     private HwndSource? _source;
     private bool _closed;
     private int _loggedPegCount = -1;
@@ -107,6 +118,14 @@ public partial class LineWindow : Window
         };
         _retractTimer.Tick += OnRetractTick;
 
+        // 条子静止时 _ticker 会停，所以"移开就收起"不能只挂在 ticker 上。
+        // 这个轮询常驻（只在条子展开时工作），30ms 一次，够跟手又不费 CPU。
+        _cursorWatch = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(30)
+        };
+        _cursorWatch.Tick += OnCursorWatch;
+
         SourceInitialized += (_, _) =>
         {
             WindowChrome.MakeToolWindow(this);
@@ -116,6 +135,9 @@ public partial class LineWindow : Window
             ApplyRegion();
             // 底板与线同屏对齐；先 Show 让它成为较底层的窗口，LineWindow 始终画在它上面。
             _backdrop.Show();
+            // 两个窗口都是 topmost，单靠创建顺序不可靠（重建/DPI 变化后可能反了，
+            // 底板压住相框 → 截图后"图不显示"）。显式把底板压到条子下面。
+            PlaceAboveBackdrop();
         };
 
         // SourceInitialized 之后 WPF 还可能按自己的 DIP 尺寸再摆一次；Loaded 是最后一次纠偏。
@@ -134,6 +156,8 @@ public partial class LineWindow : Window
             _ticker.Tick -= OnTick;
             _retractTimer.Stop();
             _retractTimer.Tick -= OnRetractTick;
+            _cursorWatch.Stop();
+            _cursorWatch.Tick -= OnCursorWatch;
             UnsubscribeStore();
             _source?.RemoveHook(NoActivateHook);
             _source = null;
@@ -169,6 +193,8 @@ public partial class LineWindow : Window
         _ticker.Tick -= OnTick;
         _retractTimer.Stop();
         _retractTimer.Tick -= OnRetractTick;
+        _cursorWatch.Stop();
+        _cursorWatch.Tick -= OnCursorWatch;
         UnsubscribeStore();
         _source?.RemoveHook(NoActivateHook);
         _source = null;
@@ -617,6 +643,7 @@ public partial class LineWindow : Window
         {
             ApplyRegion(); // 落点可能只差不到半个像素，收尾再对齐一次
             _ticker.Stop();
+            Log.Debug($"ticker settled device={DeviceName} target={_spring.Target:0.##} slideY={Slide.Y:0.##}");
         }
     }
 
@@ -624,10 +651,12 @@ public partial class LineWindow : Window
     {
         if (_closed) return;
         IsOpen = true;
+        _openedAtTick = Environment.TickCount64;   // 重新给宽限期
         if (!IsVisible) Show();
         _spring.Target = 0;
         _backdrop.SetSlideOffset(_spring.Value);
         StartTicking();
+        StartCursorWatch();
     }
 
     /// <summary>
@@ -638,12 +667,14 @@ public partial class LineWindow : Window
     {
         if (_closed) return;
         IsOpen = true;
+        _openedAtTick = Environment.TickCount64;
         _spring.JumpTo(0);
         Slide.Y = 0;
         _backdrop.SetSlideOffset(0);
         _regionSlideY = double.NaN;
         if (!IsVisible) Show();
         ApplyRegion();
+        StartCursorWatch();
     }
 
     public void SlideOut()
@@ -655,6 +686,7 @@ public partial class LineWindow : Window
         StartTicking();
         // 收起是明确的用户指令，同时撤销任何挂起的自动收起，避免动画期间再被 tick 误拽。
         _retractTimer.Stop();
+        _cursorWatch.Stop();
     }
 
     /// <summary>
@@ -667,23 +699,95 @@ public partial class LineWindow : Window
     }
 
     /// <summary>
-    /// 鼠标离开条子：启动 400ms 自动收起计时。tick 里还会再确认鼠标确实不在条子上才收，
-    /// 双重保险防误收（spec §7「离开收起」延迟）。
+    /// 鼠标离开条子：启动 400ms 自动收起计时。tick 里还会再确认光标确实不在条子上才收。
+    /// （WPF 的 Enter/Leave 在 region 裁剪过的分层窗口上不可靠，真正的判定在 OnRetractTick
+    ///   和 _cursorWatch 里用 GetCursorPos 复核，这两个事件只是快速路径。）
     /// </summary>
     private void OnRootMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
         if (_closed || !IsVisible) return;   // 截图 Hide 等不可见场景不该排自动收起
-        if (IsOpen && IsMouseOver) return;   // 元素切换时可能误报 Leave，指针仍在内就别排单
         _retractTimer.Stop();
         _retractTimer.Start();
+    }
+
+    /// <summary>
+    /// 光标是否落在"条子可见范围"里（物理像素判定）。
+    ///
+    /// 为什么不用 IsMouseOver：本窗口是被 region 裁剪过的透明分层窗口，
+    /// WPF 的进出事件在这种窗口上不可靠——裁掉的地方永不产生 Enter，
+    /// 光标从别的窗口滑进来也可能收不到，于是"移开就收起"时灵时不灵。
+    /// 这里直接问 GetCursorPos，判定范围 = 屏幕顶边到条子当前底边。
+    /// </summary>
+    private bool IsCursorInsideLine()
+    {
+        var cursor = NativeMethods.CursorPhysical();
+        if (cursor is null) return false;
+
+        var g = Geometry;
+        var b = g.PhysicalBounds;
+
+        // 竖直方向：从屏幕顶边到条子当前底缘（滑动中按 Slide.Y 算实际位置）。
+        var bottomPx = b.Top + (int)Math.Ceiling((LineHeight + Slide.Y) * g.Scale);
+
+        return cursor.Value.X >= b.Left && cursor.Value.X < b.Right
+            && cursor.Value.Y >= b.Top && cursor.Value.Y < bottomPx;
     }
 
     private void OnRetractTick(object? sender, EventArgs e)
     {
         _retractTimer.Stop();
-        // 双重确认：计时走满 + 鼠标确实已不在条子上，才收起。
-        if (_closed || !IsOpen || IsMouseOver) return;
+        // 双重确认：计时走满 + 光标确实已不在条子上，才收起。
+        if (_closed || !IsOpen) return;
+        if (IsCursorInsideLine()) return;
         SlideOut();
+    }
+
+    /// <summary>
+    /// 常驻光标轮询：条子展开期间一直盯着光标位置。
+    /// 光标不在条子上 → 排一次 400ms 后收起；光标回到条子上 → 立刻取消。
+    ///
+    /// 关键：条子刚展开时给一个宽限期（ExpandGraceMs）。
+    /// 截图完成后条子是程序自动弹出来的，此时光标必然不在条子上（用户还在拖框），
+    /// 没有宽限期就会 400ms 后立刻被收回，用户根本看不到刚截的图。
+    /// </summary>
+    private void OnCursorWatch(object? sender, EventArgs e)
+    {
+        if (_closed || !IsOpen || !IsVisible)
+        {
+            _retractTimer.Stop();
+            return;
+        }
+
+        // 刚展开的宽限期内不判收起，让用户有时间看到条子并把光标移进来。
+        if (Environment.TickCount64 - _openedAtTick < ExpandGraceMs) return;
+
+        if (IsCursorInsideLine())
+        {
+            _retractTimer.Stop();
+        }
+        else if (!_retractTimer.IsEnabled)
+        {
+            _retractTimer.Start();
+        }
+    }
+
+    /// <summary>
+    /// 把底板压到条子下面，保证相框永远画在底板之上。
+    ///
+    /// SetWindowPos 的第二个参数是"插到这个窗口之后（Z 序更靠下）"，
+    /// 所以要把 <b>底板</b> 插到 <b>条子</b> 之后，而不是反过来 —— 写反了相框就被
+    /// 220 DIP 的深色底板整个盖住，表现就是"截图后看不到图"。
+    /// </summary>
+    private void PlaceAboveBackdrop()
+    {
+        var mine = _source?.Handle ?? IntPtr.Zero;
+        var bed = _backdrop.Handle;
+        if (mine == IntPtr.Zero || bed == IntPtr.Zero) return;
+
+        NativeMethods.SetWindowPos(
+            bed, mine,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
     }
 
     /// <summary>底板的滑出入口与线同步：收起时一起滑出屏顶，展开时一起滑下。</summary>
@@ -703,6 +807,9 @@ public partial class LineWindow : Window
         if (_closed) return;
         base.Show();
         SyncBackdropVisibility();
+        // 每次重新显示都重排一次层级：截图期间 Hide/Show 来回切换过，
+        // 两个 topmost 窗口的相对顺序可能被系统改掉。
+        PlaceAboveBackdrop();
     }
 
     public new void Hide()
@@ -716,6 +823,12 @@ public partial class LineWindow : Window
     {
         _lastTick = DateTime.UtcNow;
         if (!_ticker.IsEnabled) _ticker.Start();
+    }
+
+    private void StartCursorWatch()
+    {
+        if (_closed) return;
+        if (!_cursorWatch.IsEnabled) _cursorWatch.Start();
     }
 
     // 点相框只做任务 9 的手势，绝不让条子抢前台/键盘焦点。

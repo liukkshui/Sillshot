@@ -22,6 +22,8 @@ internal static class NativeMethods
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOSIZE = 0x0001;
 
     // 条子只在有相框的地方存在：窗口 region 决定“可见 + 可点”的形状。
     // WM_MOUSEACTIVATE 单独拦掉，点相框也不激活窗口。
@@ -123,4 +125,18 @@ internal static class NativeMethods
     /// <summary>等下一次 DWM 合成完成。隐藏自己的窗口后立刻抓屏时用，防止抓到旧帧。</summary>
     [DllImport("dwmapi.dll")]
     public static extern int DwmFlush();
+
+    // ---- 全局光标：条子/热区是被 region 裁过的透明分层窗口，
+    //      WPF 的 MouseEnter/MouseLeave 在这类窗口上不可靠（裁掉的区域永远不产生 Enter），
+    //      自动收起/弹出必须靠 GetCursorPos 自己判断。----
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT pt);
+
+    /// <summary>光标当前所在的物理屏幕坐标，单位是物理像素。</summary>
+    public static System.Windows.Point? CursorPhysical()
+    {
+        if (!GetCursorPos(out var pt)) return null;
+        return new System.Windows.Point(pt.X, pt.Y);
+    }
 }

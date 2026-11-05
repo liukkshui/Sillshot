@@ -27,16 +27,21 @@ public partial class BackdropWindow : Window
 
     public ScreenGeometry Geometry => _geometry;
 
+    /// <summary>底板窗口句柄（尚未创建时是 Zero）。LineWindow 用它做显式层级排序。</summary>
+    public IntPtr Handle => _source?.Handle ?? IntPtr.Zero;
+
     public BackdropWindow(ScreenGeometry geometry)
     {
         InitializeComponent();
         _geometry = geometry;
 
         // WPF 坐标是 DIP，只当创建窗口的提示；真实外框在 SourceInitialized 用物理像素钉死。
+        // 窗口本身只有 BackdropHeight 那么高（不是整屏），这样它在屏幕下方根本不存在，
+        // 不可能挡住桌面内容。
         Left = geometry.Left / geometry.Scale;
         Top = geometry.Top / geometry.Scale;
         Width = geometry.DipWidth;
-        Height = geometry.DipHeight;
+        Height = BackdropHeight;
         Slide.Y = -BackdropHeight;   // 初始收起在屏幕顶外
         WindowStartupLocation = WindowStartupLocation.Manual;
 
@@ -75,9 +80,11 @@ public partial class BackdropWindow : Window
         if (hwnd == IntPtr.Zero) return;
 
         var g = _geometry;
+        // 只盖顶部那一条（220 DIP × 缩放），不铺整屏：窗口一高就会变成盖在屏幕上的深色层。
+        var heightPx = (int)Math.Ceiling(BackdropHeight * g.Scale);
         var ok = NativeMethods.SetWindowPos(
             hwnd, NativeMethods.HWND_TOPMOST,
-            g.Left, g.Top, g.Width, g.Height,
+            g.Left, g.Top, g.Width, heightPx,
             NativeMethods.SWP_NOACTIVATE);
 
         if (!log) return;
@@ -106,7 +113,7 @@ public partial class BackdropWindow : Window
         if (_closed) return;
         // Geometry 是 init-only，这里把窗口 DIP 尺寸按新缩放校正，物理外框仍由 ApplyPlacement 钉死。
         Width = _geometry.WithScale(scale).DipWidth;
-        Height = _geometry.WithScale(scale).DipHeight;
+        Height = BackdropHeight;
         ApplyPlacement(log: true);
     }
 
