@@ -6,6 +6,9 @@ namespace Sillshot.Line;
 /// <summary>
 /// 横贯条子的绳子。它挂在 Canvas 上，Canvas 不做拉伸测量，所以 Width/Height 必须自己设，
 /// 不能像普通控件那样依赖父级给的可用空间。
+///
+/// 明暗两套配色：深色桌面用白绳，浅色桌面用黑绳——否则浅壁纸上的白绳直接看不见。
+/// 由 LineWindow 在展开前采样桌面亮度后切换。
 /// </summary>
 public sealed class RopeVisual : FrameworkElement
 {
@@ -14,8 +17,23 @@ public sealed class RopeVisual : FrameworkElement
     public const double Sag = 6;        // 段间下垂量
     public const double HeightPx = 40;  // 0..Sag 足够画下整条绳
 
-    private static readonly Pen RopePen = CreatePen();
+    // 深色桌面 → 白绳（半透明，免得糊成一条亮带）；浅色桌面 → 黑绳。
+    private static readonly Pen LightPen = CreatePen(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
+    private static readonly Pen DarkPen = CreatePen(Color.FromArgb(0x7A, 0x1A, 0x1A, 0x1A));
+
     private Point[] _pegs = Array.Empty<Point>();
+    private Pen _pen = LightPen;
+
+    /// <summary>true=白绳（深色桌面），false=黑绳（浅色桌面）。</summary>
+    public bool UseLightForeground
+    {
+        get => ReferenceEquals(_pen, LightPen);
+        set
+        {
+            _pen = value ? LightPen : DarkPen;
+            InvalidateVisual();
+        }
+    }
 
     public void Layout(double width, IReadOnlyList<double> centers)
     {
@@ -51,12 +69,12 @@ public sealed class RopeVisual : FrameworkElement
         }
 
         geo.Freeze();
-        dc.DrawGeometry(null, RopePen, geo);
+        dc.DrawGeometry(null, _pen, geo);
     }
 
-    private static Pen CreatePen()
+    private static Pen CreatePen(Color color)
     {
-        var brush = new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
+        var brush = new SolidColorBrush(color);
         brush.Freeze();
         var pen = new Pen(brush, 1.2);
         pen.Freeze();

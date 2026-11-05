@@ -6,11 +6,15 @@
         <Grid.RenderTransform>
             <RotateTransform x:Name="Sway" Angle="0"/>
         </Grid.RenderTransform>
+
+        <!-- 相框：内描边 + 玻璃感底 + 图片。阴影由 code-behind 按"悬浮高度"实时调。 -->
         <Border x:Name="Frame" CornerRadius="10" Background="#1FFFFFFF"
                 BorderBrush="#22FFFFFF" BorderThickness="1"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0">
             <Border.Effect>
-                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Color="Black"/>
+                <DropShadowEffect x:Name="FrameShadow"
+                                  BlurRadius="24" ShadowDepth="6"
+                                  Opacity="0.35" Color="Black" Direction="270"/>
             </Border.Effect>
             <Grid>
                 <Image x:Name="Preview" Stretch="UniformToFill" Margin="3"/>
@@ -21,8 +25,15 @@
                 </Border>
             </Grid>
         </Border>
+
+        <!-- 夹子：颜色随桌面明暗切换（深色桌面用白夹子，浅色桌面用深灰夹子）。 -->
         <Border x:Name="ClipRing" Width="14" Height="22" CornerRadius="4"
                 Background="#FFF2F2F2" VerticalAlignment="Top" HorizontalAlignment="Center"
-                Margin="0,5,0,0"/>
+                Margin="0,5,0,0">
+            <Border.Effect>
+                <DropShadowEffect x:Name="ClipShadow" BlurRadius="6" ShadowDepth="2"
+                                  Opacity="0.28" Color="Black" Direction="270"/>
+            </Border.Effect>
+        </Border>
     </Grid>
 </UserControl>

@@ -52,7 +52,7 @@ public partial class LineWindow : Window
     private readonly Dictionary<Guid, PegView> _pegById = new();
     private readonly List<PegView> _ordered = new();
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
-    private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight };
+    private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight, Damping = 16 };
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
     /// <summary>常驻的光标轮询：条子静止时 ticker 会停，但"移开就收起"必须一直盯。</summary>
@@ -63,6 +63,8 @@ public partial class LineWindow : Window
     private bool _rebuildQueued;
     private bool _dragActive;
     private double _regionSlideY = double.NaN;
+    /// <summary>当前配色：true=亮色（深色桌面）。展开前采样桌面亮度决定。</summary>
+    private bool _useLightForeground = true;
     /// <summary>这次展开开始的时间戳（Environment.TickCount64）：配合自动收起的宽限期。</summary>
     private long _openedAtTick;
     private HwndSource? _source;
@@ -284,7 +286,10 @@ public partial class LineWindow : Window
             var shot = ordered[i];
             if (!_pegById.TryGetValue(shot.Id, out var peg))
             {
-                peg = new PegView(shot, _store, AllowTempFiles);
+                peg = new PegView(shot, _store, AllowTempFiles)
+                {
+                    UseLightForeground = _useLightForeground
+                };
                 _pegById.Add(shot.Id, peg);
                 Stage.Children.Add(peg);
             }
@@ -641,10 +646,32 @@ public partial class LineWindow : Window
         if (_closed) return;
         IsOpen = true;
         _openedAtTick = Environment.TickCount64;   // 重新给宽限期
+
+        // 采样必须在条子还不可见时做：否则抓到的是自己的绳子/相框，亮度就错了。
+        // 已经可见（重复 SlideIn）时沿用上一次的配色，不去重新测量。
+        if (!IsVisible) RefreshForegroundForDesktop();
+
         if (!IsVisible) Show();
         _spring.Target = 0;
         StartTicking();
         StartCursorWatch();
+    }
+
+    /// <summary>
+    /// 采样条子将要覆盖的那条桌面带，统一切换绳子/夹子/描边的明暗。
+    /// 失败时 LightnessProbe 内部已回退为亮色并记日志，这里不需要再兜。
+    /// </summary>
+    private void RefreshForegroundForDesktop()
+    {
+        var useLight = LightnessProbe.PreferLightForeground(Geometry);
+        _useLightForeground = useLight;
+
+        // 无条件重新推到视觉层：不能因为"值没变"就跳过——
+        // 相框是重建/增删时新建的，它们不会继承旧状态，必须每次展开都刷一遍。
+        _rope.UseLightForeground = useLight;
+        foreach (var peg in _ordered) peg.UseLightForeground = useLight;
+
+        Log.Debug($"前景配色 applied device={DeviceName} -> {(useLight ? "亮" : "暗")} pegs={_ordered.Count}");
     }
 
     /// <summary>

@@ -32,8 +32,16 @@ public partial class PegView : UserControl
 
     private const int LongPressMilliseconds = 550;
 
+    // 夹子/相框的明暗两套配色：深色桌面配亮色，浅色桌面配深色。
     private static readonly Brush PinnedClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xB1, 0x4E)));
-    private static readonly Brush NormalClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF2)));
+    private static readonly Brush LightClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF2)));
+    private static readonly Brush DarkClip = Freeze(new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x2E)));
+
+    // 内描边：白框配白描边，黑框配黑描边，否则浅色桌面上的白框没有轮廓。
+    private static readonly Brush LightFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)));
+    private static readonly Brush DarkFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x33, 0x10, 0x10, 0x14)));
+    private static readonly Brush LightFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)));
+    private static readonly Brush DarkFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x14, 0x00, 0x00, 0x00)));
 
     private readonly Spring _sway = new(0) { Damping = 12, Stiffness = 90 };
     private readonly ShotStore _store;
@@ -45,6 +53,7 @@ public partial class PegView : UserControl
     private bool _pressed;
     private bool _dragged;
     private bool _openOnPress;
+    private bool _useLightForeground = true;
 
     public Shot Shot { get; }
 
@@ -58,6 +67,21 @@ public partial class PegView : UserControl
     {
         get => Sway.Angle;
         set => Sway.Angle = value;
+    }
+
+    /// <summary>
+    /// true = 用亮色夹子/白描边（深色桌面）；false = 用深色夹子/黑描边（浅色桌面）。
+    /// 由 LineWindow 在展开前采样桌面亮度后统一切换。
+    /// </summary>
+    public bool UseLightForeground
+    {
+        get => _useLightForeground;
+        set
+        {
+            _useLightForeground = value;
+            // 不做"值没变就跳过"：相框是重建时新建的，视觉状态必须每次重刷。
+            RefreshPinned();
+        }
     }
 
     public PegView(Shot shot, ShotStore store, bool allowTempFiles)
@@ -91,7 +115,15 @@ public partial class PegView : UserControl
     /// <summary>钉住状态被 store 原地改了：只换夹子颜色，相框/位置/摆动都不动。</summary>
     public void RefreshPinned()
     {
-        ClipRing.Background = Shot.Pinned ? PinnedClip : NormalClip;
+        ClipRing.Background = Shot.Pinned
+            ? PinnedClip
+            : _useLightForeground ? LightClip : DarkClip;
+
+        // 钉住时夹子是琥珀色，描边也跟着偏暖一点，别在深色桌面上看不出轮廓。
+        Frame.BorderBrush = Shot.Pinned
+            ? PinnedClip
+            : _useLightForeground ? LightFrameBrush : DarkFrameBrush;
+        Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
     }
 
     // ---------------- 手势 ----------------
@@ -139,6 +171,11 @@ public partial class PegView : UserControl
             }
 
             var delta = e.GetPosition(this) - _pressPoint;
+
+            // 拖动时的"惯性倾斜"：相框顺着移动方向歪一点，像被拖拽的惯性带偏。
+            // 只在还没到拖出阈值前做——真开始拖出后鼠标会离开窗口，这里就没输入了。
+            ApplyDragTilt(delta.X);
+
             if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                 Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance)
             {
@@ -173,6 +210,7 @@ public partial class PegView : UserControl
             _dragged = false;
             _openOnPress = false;
             _longPress.Stop();
+            ClearDragTilt();
             ReleaseMouseCapture();
 
             if (!wasPressed || wasDragged || opened) return;
@@ -215,6 +253,7 @@ public partial class PegView : UserControl
     {
         _longPress.Stop();
         _pressed = false;
+        ClearDragTilt();
         if (IsMouseCaptured) ReleaseMouseCapture();
     }
 
@@ -398,7 +437,52 @@ public partial class PegView : UserControl
     {
         var settled = _sway.Step(dt);
         Sway.Angle = _sway.Value;
+        UpdateShadowFromSway(_sway.Value);
         return settled;
+    }
+
+    /// <summary>
+    /// 阴影跟着"摆动"走：相框往哪边荡，影子就朝反方向偏、并在荡得快时更糊。
+    ///
+    /// 这是廉价的拟物：真要做投影分离相位得渲染一个渐变，这里只调 DropShadowEffect 的
+    /// Direction/ShadowDepth/BlurRadius，成本为零，视觉上足够让相框"离屏幕有距离"。
+    /// 角度每度 ≈ 0.35 阴影位移、0.15 模糊增量，上限压住，免得大角度时糊成一团。
+    /// </summary>
+    private void UpdateShadowFromSway(double angle)
+    {
+        var magnitude = Math.Min(Math.Abs(angle), 12.0);
+
+        // 影子方向：相框往左荡（angle<0）时影子偏右，反之偏左。
+        FrameShadow.Direction = angle < 0 ? 270 + 12 * (magnitude / 12.0) : 270 - 12 * (magnitude / 12.0);
+        FrameShadow.ShadowDepth = 6 + 3.5 * (magnitude / 12.0);
+        FrameShadow.BlurRadius = 24 + 6 * (magnitude / 12.0);
+
+        // 夹子影子变化小得多：它贴着绳子，几乎不动。
+        ClipShadow.Opacity = 0.28 + 0.06 * (magnitude / 12.0);
+    }
+
+    /// <summary>
+    /// 按压拖动时把相框顺着水平位移方向掰一点（最大 6°），松手/取消时弹回 0°。
+    /// 这是"惯性"的廉价近似：不做真正的物理积分，只按位移量线性映射，
+    /// 手感上足够让相框看起来像被拖着走而不是死贴着光标。
+    /// </summary>
+    private void ApplyDragTilt(double offsetX)
+    {
+        const double maxTiltDeg = 6.0;
+        const double fullTiltAtPx = 40.0;
+
+        var normalized = Math.Clamp(offsetX / fullTiltAtPx, -1.0, 1.0);
+        var tilt = -normalized * maxTiltDeg;   // 往右拖 → 相框顺时针歪，像被右手拽
+        Sway.Angle = tilt;
+        UpdateShadowFromSway(tilt);
+    }
+
+    private void ClearDragTilt()
+    {
+        if (Sway.Angle == 0) return;
+        _sway.JumpTo(0);
+        Sway.Angle = 0;
+        UpdateShadowFromSway(0);
     }
 
     private static Brush Freeze(SolidColorBrush brush)

@@ -81,4 +81,54 @@ public static class ScreenCapture
             NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
+
+    /// <summary>
+    /// 抓屏幕上一块矩形（物理像素）。用于采样桌面底色这类小范围读取，
+    /// 不冻结、不打日志——调用方自己决定要不要留。
+    /// </summary>
+    public static BitmapSource CaptureRegion(int x, int y, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), $"区域尺寸无效：{width}x{height}");
+
+        var screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+            throw new InvalidOperationException($"GetDC 失败（Win32 {Marshal.GetLastWin32Error()}）");
+
+        var memDc = IntPtr.Zero;
+        var bmp = IntPtr.Zero;
+        var old = IntPtr.Zero;
+        try
+        {
+            memDc = NativeMethods.CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero)
+                throw new InvalidOperationException($"CreateCompatibleDC 失败（Win32 {Marshal.GetLastWin32Error()}）");
+
+            bmp = NativeMethods.CreateCompatibleBitmap(screenDc, width, height);
+            if (bmp == IntPtr.Zero)
+                throw new InvalidOperationException($"CreateCompatibleBitmap {width}x{height} 失败");
+
+            old = NativeMethods.SelectObject(memDc, bmp);
+            if (old == IntPtr.Zero) throw new InvalidOperationException("SelectObject 失败");
+
+            if (!NativeMethods.BitBlt(memDc, 0, 0, width, height, screenDc, x, y,
+                    NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT))
+                throw new InvalidOperationException($"BitBlt 失败（Win32 {Marshal.GetLastWin32Error()}）");
+
+            NativeMethods.SelectObject(memDc, old);
+            old = IntPtr.Zero;
+
+            var source = Imaging.CreateBitmapSourceFromHBitmap(
+                bmp, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            source.Freeze();
+            return source;
+        }
+        finally
+        {
+            if (old != IntPtr.Zero) NativeMethods.SelectObject(memDc, old);
+            if (bmp != IntPtr.Zero) NativeMethods.DeleteObject(bmp);
+            if (memDc != IntPtr.Zero) NativeMethods.DeleteDC(memDc);
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
 }
