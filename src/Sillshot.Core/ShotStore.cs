@@ -11,14 +11,50 @@ public sealed class ShotStore
     private readonly List<Shot> _shots = new();
     private readonly Stack<Shot> _undo = new();
     private readonly ReadOnlyCollection<Shot> _readOnlyShots;
-    private readonly int _maxShots;
-    private readonly TimeSpan _ttl;
+    private int _maxShots;
+    private TimeSpan _ttl;
     private readonly long _budget;
     private readonly IClock _clock;
     private long _bytes;
     private long _seq;
 
     public event EventHandler? Changed;
+
+    /// <summary>
+    /// 绳上最多保留的截图数。运行时可改（设置窗「队列上限」音箱生效）：
+    /// 改小会当场淘汰到新上限，并触发一次 Changed 让条子刷新。
+    /// </summary>
+    public int MaxShots
+    {
+        get => _maxShots;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            if (value == _maxShots) return;
+            _maxShots = value;
+            // 改小上线：当场把超出的旧图淘汰掉；无论淘汰与否都通知观察者刷新。
+            Trim();
+            Raise();
+        }
+    }
+
+    /// <summary>
+    /// 截图自动清理时限；0 = 永不过期。运行时可改：设置新值后立即按新时限清一次在线，
+    /// 并把结果通知观察者。
+    /// </summary>
+    public TimeSpan Ttl
+    {
+        get => _ttl;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+            if (value == _ttl) return;
+            _ttl = value;
+            // 设置 0 = 改为永不过期，不需清理；改小则会当场清掉已超龄的。无论是否清到都通知。
+            SweepCore();
+            Raise();
+        }
+    }
 
     public ShotStore(int maxShots, TimeSpan ttl, long memoryBudgetBytes, IClock clock)
     {
@@ -96,7 +132,13 @@ public sealed class ShotStore
 
     public void Sweep()
     {
-        if (_ttl <= TimeSpan.Zero) return; // TTL 0 = 永不过期，不能把整架都清掉
+        if (SweepCore()) Raise();
+    }
+
+    // 按当前 _ttl 清掉所有已超龄的未钉图；返回是否有删除。TTL 0 = 永不过期。
+    private bool SweepCore()
+    {
+        if (_ttl <= TimeSpan.Zero) return false;
 
         var cutoff = _clock.Now - _ttl;
         var removed = false;
@@ -109,7 +151,7 @@ public sealed class ShotStore
             removed = true;
         }
 
-        if (removed) Raise();
+        return removed;
     }
 
     // 按 (CreatedAt, 入队序号) 找插入点：撤销要让截图回到真实队龄，而不是变成最新的一张。

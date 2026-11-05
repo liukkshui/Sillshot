@@ -328,4 +328,86 @@ public class ShotStoreTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShotStore(10, TimeSpan.FromHours(1), -1, clock));
         Assert.Throws<ArgumentNullException>(() => new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, null!));
     }
+
+    // --- Task 12: settings must apply at runtime — MaxShots/Ttl are settable ---
+
+    [Fact]
+    public void SettingMaxShotsShrinksToNewLimitAndRaises()
+    {
+        var store = new ShotStore(10, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        for (var i = 0; i < 6; i++) store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        store.MaxShots = 3;
+
+        Assert.Equal(3, store.Shots.Count);
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void RaisingMaxShotsKeepsAllButStillRaises()
+    {
+        var store = new ShotStore(3, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        for (var i = 0; i < 3; i++) store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        store.MaxShots = 10;
+
+        Assert.Equal(3, store.Shots.Count); // 上限变大不淘汰
+        Assert.Equal(1, raised);            // 值变了仍要通知刷新
+        Assert.Equal(10, store.MaxShots);
+    }
+
+    [Fact]
+    public void SettingSameMaxShotsIsNoop()
+    {
+        var store = new ShotStore(5, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        for (var i = 0; i < 3; i++) store.Add(Image());
+        var raised = 0;
+        store.Changed += (_, _) => raised++;
+
+        store.MaxShots = 5;
+
+        Assert.Equal(3, store.Shots.Count);
+        Assert.Equal(0, raised); // 值没变不重复通知
+    }
+
+    [Fact]
+    public void SettingMaxShotsRejectsLessThanOne()
+    {
+        var store = new ShotStore(5, TimeSpan.FromHours(1), long.MaxValue, new FakeClock());
+        Assert.Throws<ArgumentOutOfRangeException>(() => store.MaxShots = 0);
+        Assert.Equal(5, store.MaxShots);
+    }
+
+    [Fact]
+    public void SettingTtlMakesSweepExpireAccordingToNewTtl()
+    {
+        var clock = new FakeClock();
+        var store = new ShotStore(10, TimeSpan.FromMinutes(30), long.MaxValue, clock);
+        store.Add(Image());
+        clock.Advance(TimeSpan.FromMinutes(20));
+
+        store.Ttl = TimeSpan.FromMinutes(10);   // shrink the age window
+
+        clock.Advance(TimeSpan.FromMinutes(1)); // now 21 min old > 10 min ttl
+        store.Sweep();
+        Assert.Empty(store.Shots);
+    }
+
+    [Fact]
+    public void SettingTtlToZeroNeverExpires()
+    {
+        var clock = new FakeClock();
+        var store = new ShotStore(10, TimeSpan.FromMinutes(30), long.MaxValue, clock);
+        store.Add(Image());
+        store.Ttl = TimeSpan.Zero;
+        clock.Advance(TimeSpan.FromDays(1));
+
+        store.Sweep();
+
+        Assert.Single(store.Shots);
+    }
 }

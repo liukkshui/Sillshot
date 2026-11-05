@@ -1,0 +1,21 @@
+<Window x:Class="Sillshot.UI.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="窗拍 · 设置" Width="420" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
+    <StackPanel Margin="20">
+        <TextBlock Text="截图热键" Margin="0,0,0,4"/>
+        <TextBox x:Name="CaptureKey" Padding="6" Margin="0,0,0,14"/>
+        <TextBlock Text="显示/隐藏热键" Margin="0,0,0,4"/>
+        <TextBox x:Name="ToggleKey" Padding="6" Margin="0,0,0,14"/>
+        <TextBlock x:Name="MaxShotsLabel" Margin="0,0,0,4"/>
+        <Slider x:Name="MaxShots" Minimum="5" Maximum="50"
+                TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"/>
+        <TextBlock Text="自动清理（分钟，0 = 不清理）" Margin="0,0,0,4"/>
+        <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,18"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="保存" Width="88" Height="30" Click="OnSave"/>
+            <Button Content="取消" Width="88" Height="30" Margin="8,0,0,0" IsCancel="True"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

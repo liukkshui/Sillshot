@@ -22,6 +22,7 @@ public sealed class ScreenManager : IDisposable
     private const int SinkSize = 1;
 
     private readonly ShotStore _store;
+    private readonly bool _allowTempFiles;
     private readonly Dispatcher _dispatcher;
     private readonly List<LineWindow> _lines = new();
     private readonly List<EdgeHotspot> _hotspots = new();
@@ -34,9 +35,10 @@ public sealed class ScreenManager : IDisposable
     private bool _hasTopology;
     private string _topology = "";
 
-    public ScreenManager(ShotStore store)
+    public ScreenManager(ShotStore store, bool allowTempFiles = true)
     {
         _store = store;
+        _allowTempFiles = allowTempFiles;
         _dispatcher = Dispatcher.CurrentDispatcher;
         _rebuildTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
         {
@@ -189,7 +191,8 @@ public sealed class ScreenManager : IDisposable
                 var line = new LineWindow(geometry, _store)
                 {
                     DeviceName = screen.DeviceName,
-                    IsPrimary = string.Equals(screen.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase)
+                    IsPrimary = string.Equals(screen.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase),
+                    AllowTempFiles = _allowTempFiles
                 };
                 var hotspot = new EdgeHotspot(geometry) { DeviceName = screen.DeviceName };
                 hotspot.Triggered += () => LineRequested?.Invoke(line);
