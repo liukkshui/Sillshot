@@ -20,8 +20,32 @@ public partial class App : Application
     private HotkeyService? _hotkeys;
     private ShotStore? _store;
     private ScreenManager? _screens;
+    private FullScreenWatcher? _fullScreen;
+    private SessionWatcher? _session;
     private bool _capturing;
     private bool _debugRebuild;
+    private bool _debugFullScreen;
+
+    private void OnFullScreenChanged(bool hidden)
+    {
+        if (_screens is null) return;
+        _screens.SetHotspotsEnabled(!hidden);
+        if (hidden)
+            foreach (var line in _screens.Lines) line.SlideOut();
+    }
+
+    private void OnSessionLocked()
+    {
+        if (_screens is null) return;
+        _screens.SetHotspotsEnabled(false);
+        foreach (var line in _screens.Lines) line.SlideOut();
+    }
+
+    private void OnSessionUnlocked()
+    {
+        // 解锁后热点是否回来，取决于此刻前台是否还停在全屏/演示模式。
+        _screens?.SetHotspotsEnabled(!FullScreenWatcher.IsFullScreenNow());
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -34,6 +58,7 @@ public partial class App : Application
         }
 
         _debugRebuild = e.Args.Any(a => string.Equals(a, "--debug-rebuild", StringComparison.OrdinalIgnoreCase));
+        _debugFullScreen = e.Args.Any(a => string.Equals(a, "--debug-fullscreen", StringComparison.OrdinalIgnoreCase));
 
         _mutex = new Mutex(true, @"Local\Sillshot.SingleInstance", out var created);
         if (!created)
@@ -94,6 +119,7 @@ public partial class App : Application
             // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
             if (id == 1) Dispatcher.InvokeAsync(StartCapture);
             else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(() => screens.Rebuild(force: true));
+            else if (id == 4 && _debugFullScreen) Dispatcher.InvokeAsync(() => _fullScreen?.Force(!_fullScreen.IsFullScreen));
         };
         if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
         if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
@@ -102,6 +128,20 @@ public partial class App : Application
             // Ctrl+Alt+R 在本机被别的进程占用（注册错误码 1409），调试重建换用 F10。
             if (_hotkeys.Register(3, "Ctrl+Alt+F10")) Log.Info("调试重建热键已注册：Ctrl+Alt+F10");
             else Log.Error("调试重建热键被占用：Ctrl+Alt+F10");
+        }
+
+        // 全屏/演示模式检测 + 会话锁屏监听：切走时把条子收起来、热区藏掉。
+        _fullScreen = new FullScreenWatcher();
+        _fullScreen.Changed += OnFullScreenChanged;
+        _session = new SessionWatcher();
+        _session.Locked += OnSessionLocked;
+        _session.Unlocked += OnSessionUnlocked;
+
+        if (_debugFullScreen)
+        {
+            // 生产轮询未必能触发（最大化窗口不是 D3D/演示模式），用 Ctrl+Alt+F8 手动翻转。
+            if (_hotkeys.Register(4, "Ctrl+Alt+F8")) Log.Info("调试全屏热键已注册：Ctrl+Alt+F8");
+            else Log.Error("调试全屏热键被占用：Ctrl+Alt+F8");
         }
 
         Log.Info("Sillshot started");
@@ -189,6 +229,21 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 先退订静态事件（SystemEvents.SessionSwitch 持有强引用）：不解绑进程退出后仍被吊住。
+        if (_session is not null)
+        {
+            _session.Locked -= OnSessionLocked;
+            _session.Unlocked -= OnSessionUnlocked;
+            _session.Dispose();
+            _session = null;
+        }
+        if (_fullScreen is not null)
+        {
+            _fullScreen.Changed -= OnFullScreenChanged;
+            _fullScreen.Dispose();
+            _fullScreen = null;
+        }
+
         _screens?.Dispose();
         _screens = null;
         _hotkeys?.Dispose();
