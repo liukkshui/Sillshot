@@ -25,6 +25,8 @@ public partial class App : Application
     private bool _capturing;
     private bool _debugRebuild;
     private bool _debugFullScreen;
+    private AppSettings _settings = new();
+    private string _settingsPath = SettingsStore.GetDefaultPath();
 
     private void OnFullScreenChanged(bool hidden)
     {
@@ -80,14 +82,21 @@ public partial class App : Application
             args.Handled = true;   // 保持托盘存活
         };
 
-        _tray = new TrayIcon();
-        _tray.CaptureRequested += () => Log.Info("capture requested");
-        _tray.QuitRequested += Shutdown;
+        _settings = SettingsStore.Load(_settingsPath);
 
-        // Task 12 才把这三项搬进设置文件；现在按计划写死。
+        _tray = new TrayIcon();
+        _tray.CaptureRequested += () => Dispatcher.InvokeAsync(StartCapture);
+        _tray.QuitRequested += Shutdown;
+        _tray.OpenSettings = () =>
+        {
+            var window = new UI.SettingsWindow(_settings, _settingsPath, ApplySettings);
+            window.ShowDialog();
+        };
+
+        // 队列上限 / 清理时限即时生效：直接写进 store（改小当场淘汰、改 ttl 当场清超龄）。
         var store = new ShotStore(
-            maxShots: 20,
-            ttl: TimeSpan.FromMinutes(30),
+            maxShots: _settings.MaxShots,
+            ttl: TimeSpan.FromMinutes(_settings.TtlMinutes),
             memoryBudgetBytes: 256L * 1024 * 1024,
             clock: new SystemClock());
         _store = store;
@@ -95,7 +104,7 @@ public partial class App : Application
         ShotDragService.CleanCache();
 
         // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
-        var screens = new ScreenManager(store);
+        var screens = new ScreenManager(store, _settings.WriteTempFiles);
         _screens = screens;
         screens.LineRequested += line => line.SlideIn();
         screens.ScreensChanged += () =>
@@ -127,8 +136,8 @@ public partial class App : Application
             else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(() => screens.Rebuild(force: true));
             else if (id == 4 && _debugFullScreen) Dispatcher.InvokeAsync(() => _fullScreen?.Force(!_fullScreen.IsFullScreen));
         };
-        if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
-        if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
+        if (!_hotkeys.Register(1, _settings.HotkeyCapture)) Log.Error("截图热键被占用");
+        if (!_hotkeys.Register(2, _settings.HotkeyToggleLine)) Log.Error("切换热键被占用");
         if (_debugRebuild)
         {
             // Ctrl+Alt+R 在本机被别的进程占用（注册错误码 1409），调试重建换用 F10。
@@ -154,8 +163,37 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。
+    /// 应用设置窗「保存」出的一套新设置：先试绑新热键（同一个 HotkeyService 实例原位更新，
+    /// 已存在 id 会先注销旧绑定），全绑成功才落盘并就地应用队列上限/清理时限；
+    /// 任一热键被占则回滚到旧热键并返回 false，让设置窗弹提示。
     /// </summary>
+    private bool ApplySettings(AppSettings next)
+    {
+        if (_hotkeys is null) return false;
+        if (_hotkeys.Register(1, next.HotkeyCapture) &&
+            _hotkeys.Register(2, next.HotkeyToggleLine))
+        {
+            ApplyRuntimeConfig(next);
+            _settings = next;
+            return true;
+        }
+
+        // 回滚到旧热键，保证旧的组合仍然生效。
+        _hotkeys.Register(1, _settings.HotkeyCapture);
+        _hotkeys.Register(2, _settings.HotkeyToggleLine);
+        return false;
+    }
+
+    /// <summary>队列上限 / 清理时限即时生效：直接写进 store，不重启就淘汰或扩容。</summary>
+    private void ApplyRuntimeConfig(AppSettings next)
+    {
+        if (_store is null) return;
+        if (_store.MaxShots != next.MaxShots) _store.MaxShots = next.MaxShots;
+        var ttl = TimeSpan.FromMinutes(next.TtlMinutes);
+        if (_store.Ttl != ttl) _store.Ttl = ttl;
+    }
+
+    /// <summary>热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。</summary>
     private void StartCapture()
     {
         // 覆盖层自己有消息泵，热键在覆盖层开着时还能再触发一次，先把重入挡住。

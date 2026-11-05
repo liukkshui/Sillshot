@@ -68,6 +68,9 @@ public partial class LineWindow : Window
     /// <summary>主屏那条线才响应托盘的“显示/隐藏”。</summary>
     public bool IsPrimary { get; init; }
 
+    /// <summary>拖出相框时是否同时写临时 PNG 文件（受设置窗 WriteTempFiles 控制）。</summary>
+    public bool AllowTempFiles { get; init; } = true;
+
     public LineWindow(ScreenGeometry geometry, ShotStore store)
     {
         InitializeComponent();
@@ -241,7 +244,7 @@ public partial class LineWindow : Window
             var shot = ordered[i];
             if (!_pegById.TryGetValue(shot.Id, out var peg))
             {
-                peg = new PegView(shot, _store);
+                peg = new PegView(shot, _store, AllowTempFiles);
                 _pegById.Add(shot.Id, peg);
                 Stage.Children.Add(peg);
             }

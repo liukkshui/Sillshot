@@ -39,6 +39,7 @@ public partial class PegView : UserControl
     private readonly ShotStore _store;
     private readonly Guid _shotId;
     private readonly DispatcherTimer _longPress;
+    private readonly bool _allowTempFiles;
 
     private Point _pressPoint;
     private bool _pressed;
@@ -59,12 +60,13 @@ public partial class PegView : UserControl
         set => Sway.Angle = value;
     }
 
-    public PegView(Shot shot, ShotStore store)
+    public PegView(Shot shot, ShotStore store, bool allowTempFiles)
     {
         InitializeComponent();
         Shot = shot;
         _shotId = shot.Id;
         _store = store;
+        _allowTempFiles = allowTempFiles;
 
         _longPress = new DispatcherTimer(DispatcherPriority.Input)
         {
@@ -147,7 +149,7 @@ public partial class PegView : UserControl
 
             // 按下期间 store 可能已经把它淘汰：按 id 重新取，取不到就安静作罢。
             if (!TryResolveShot(out var shot)) return;
-            ShotDragService.Drag(this, shot.Id, _store, allowTempFile: true);
+            ShotDragService.Drag(this, shot.Id, _store, allowTempFile: _allowTempFiles);
         }
         catch (Exception ex)
         {
