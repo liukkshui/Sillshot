@@ -120,14 +120,7 @@ public partial class App : Application
         screens.ScreensChanged += () =>
             Log.Info($"显示器布局已更新：{screens.Lines.Count} 条线 / {screens.HotspotCount} 个热区");
 
-        _tray.ToggleLineRequested += () =>
-        {
-            // 只有主屏那条线响应“显示/隐藏”；其余屏靠自己的热区呼出。
-            var line = screens.PrimaryLine;
-            if (line is null) return;
-            if (line.IsOpen) line.SlideOut();
-            else line.SlideIn();
-        };
+        _tray.ToggleLineRequested += TogglePrimaryLine;
         _tray.CanUndo = () => store.CanUndo;
         _tray.UndoRequested += () =>
         {
@@ -143,6 +136,7 @@ public partial class App : Application
             Log.Info($"hotkey {id}");
             // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
             if (id == 1) Dispatcher.InvokeAsync(StartCapture);
+            else if (id == 2) Dispatcher.InvokeAsync(TogglePrimaryLine);
             else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(() => screens.Rebuild(force: true));
             else if (id == 4 && _debugFullScreen) Dispatcher.InvokeAsync(() => _fullScreen?.Force(!_fullScreen.IsFullScreen));
         };
@@ -285,6 +279,19 @@ public partial class App : Application
                 line.Show();
             }
         }
+    }
+
+    /// <summary>
+    /// 只有主屏那条线响应“显示/隐藏”（托盘与 Ctrl+Alt+T 热键共用）；
+    /// 其余屏靠自己的热区呼出。调用方需确保在 UI 线程上执行。
+    /// </summary>
+    private void TogglePrimaryLine()
+    {
+        if (_screens is null) return;
+        var line = _screens.PrimaryLine;
+        if (line is null) return;
+        if (line.IsOpen) line.SlideOut();
+        else line.SlideIn();
     }
 
     protected override void OnExit(ExitEventArgs e)
