@@ -75,6 +75,7 @@ public partial class PegView : UserControl
         _longPress.Tick += OnLongPressTick;
 
         Preview.Source = shot.Image;
+        SizeLabel.Text = $"{shot.Image.PixelWidth}×{shot.Image.PixelHeight}";   // 尺寸标签 11px YaHei UI
         RefreshPinned();
 
         var (frameWidth, frameHeight) = Fit(shot.Image.PixelWidth, shot.Image.PixelHeight);

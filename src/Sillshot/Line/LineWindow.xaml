@@ -9,9 +9,12 @@
         <Grid.RenderTransform>
             <TranslateTransform x:Name="Slide"/>
         </Grid.RenderTransform>
-        <Border x:Name="Backdrop" Background="#E6101014" CornerRadius="0,0,18,18">
-            <Canvas x:Name="Stage" ClipToBounds="True"/>
-        </Border>
+        <!--
+            连续深色底板在 BackdropWindow（底层、无 region、完全穿透）上；
+            本窗口只画相框/绳子/工具，region 把它们裁出来，剩余全透明。
+            这样那条 220 DIP 的底板不会再被窗口 region 裁掉。
+        -->
+        <Canvas x:Name="Stage" ClipToBounds="True"/>
 
         <!-- 撤销：没有全局 Ctrl+Z（窗口是 WS_EX_NOACTIVATE，永不拿键盘焦点），所以给一个可点的 ↩。 -->
         <Button x:Name="UndoButton" Width="34" Height="26" Margin="0,16,10,0"
