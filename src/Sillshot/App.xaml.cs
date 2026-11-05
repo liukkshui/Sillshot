@@ -57,11 +57,18 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        // 只读诊断，必须在单实例互斥之前：多开一个 --screens 不该弹“已经在运行”。
+        // 只读诊断/自检，必须在单实例互斥之前：主实例在跑也该能独立执行，不弹“已经在运行”。
         if (e.Args.Any(a => string.Equals(a, "--screens", StringComparison.OrdinalIgnoreCase)))
         {
             ScreensDiagnostic.Run();
             Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase)))
+        {
+            var code = Sillshot.Diagnostics.SelfTest.Run();
+            Shutdown(code);
             return;
         }
 
@@ -85,6 +92,9 @@ public partial class App : Application
         _settings = SettingsStore.Load(_settingsPath);
 
         _tray = new TrayIcon();
+        // 菜单快捷键提示按当前设置拼，而不是硬编码默认组合（不做完整订阅，够用即止）。
+        _tray.CaptureMenuText = $"截图  {_settings.HotkeyCapture}";
+        _tray.ToggleLineMenuText = $"显示/隐藏  {_settings.HotkeyToggleLine}";
         _tray.CaptureRequested += () => Dispatcher.InvokeAsync(StartCapture);
         _tray.QuitRequested += Shutdown;
         _tray.OpenSettings = () =>
@@ -175,6 +185,12 @@ public partial class App : Application
         {
             ApplyRuntimeConfig(next);
             _settings = next;
+            // 菜单快捷键提示随设置变（下次弹出时生效）。
+            if (_tray is not null)
+            {
+                _tray.CaptureMenuText = $"截图  {next.HotkeyCapture}";
+                _tray.ToggleLineMenuText = $"显示/隐藏  {next.HotkeyToggleLine}";
+            }
             return true;
         }
 
