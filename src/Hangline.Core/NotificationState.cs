@@ -6,7 +6,7 @@ namespace Hangline.Core;
 /// </summary>
 public static class NotificationState
 {
-    // QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_PRESENTATION_MODE = 4
+    // QUNS_RUNNING_D3D_FULL_SCREEN = 3（Vista+ 稳定值）, QUNS_PRESENTATION_MODE = 4
     public const int RunningD3DFullScreen = 3;
     public const int PresentationMode = 4;
 
