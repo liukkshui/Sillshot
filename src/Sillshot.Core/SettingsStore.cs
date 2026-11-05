@@ -24,7 +24,20 @@ public static class SettingsStore
     public static void Save(AppSettings settings, string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(settings, Options));
+
+        // 先写同目录的临时文件，再整体 Move 覆盖：若写入中途崩掉，只剩半截的临时文件，
+        // 目标 settings.json 保持上一次的完整内容，不至于让下次 Load 把半截 JSON 当损坏回退默认。
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(settings, Options));
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            // Move 成功前崩溃的话临时文件还在；尽力清掉，正常路径这行是 no-op。
+            try { File.Delete(tmp); } catch { /* 清不掉不致命 */ }
+        }
     }
 
     public static string GetDefaultPath() => Path.Combine(

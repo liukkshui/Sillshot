@@ -236,6 +236,23 @@ public partial class PegView : UserControl
     {
         if (!TryResolveShot(out var shot)) return;
 
+        // 双击与右键菜单「打开」都走这里。「打开」用 shell 按文件路径调系统看图/默认编辑器，
+        // 必须要一个物理文件；WriteTempFiles=false（设置里关了临时文件）时不落盘，
+        // 就没有可打开的文件。统一在这里防住：不生文件、不崩，明确提示用户先去设置里启用。
+        if (!_allowTempFiles)
+        {
+            Log.Info($"打开截图被跳过：WriteTempFiles=false shot={shot.Id}");
+            var owner = Window.GetWindow(this);
+            if (owner is null)
+                MessageBox.Show("「打开」需要写入临时文件，请在设置里启用“临时文件”后再试。",
+                    "窗拍", MessageBoxButton.OK, MessageBoxImage.Information);
+            else
+                MessageBox.Show(owner,
+                    "「打开」需要写入临时文件，请在设置里启用“临时文件”后再试。",
+                    "窗拍", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
         try
         {
             var path = ShotDragService.WriteTemp(shot.Image);
