@@ -49,7 +49,6 @@ public partial class LineWindow : Window
     private const double TrashTop = 4;
 
     private readonly ShotStore _store;
-    private readonly BackdropWindow _backdrop;
     private readonly Dictionary<Guid, PegView> _pegById = new();
     private readonly List<PegView> _ordered = new();
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
@@ -88,11 +87,10 @@ public partial class LineWindow : Window
     /// <summary>拖出相框时是否同时写临时 PNG 文件（受设置窗 WriteTempFiles 控制）。</summary>
     public bool AllowTempFiles { get; init; } = true;
 
-    public LineWindow(ScreenGeometry geometry, ShotStore store, BackdropWindow backdrop)
+    public LineWindow(ScreenGeometry geometry, ShotStore store)
     {
         InitializeComponent();
         _store = store;
-        _backdrop = backdrop;
         Geometry = geometry;
 
         // WPF 的 Left/Top/Width/Height 全是 DIP，这里只当作创建窗口时的提示；
@@ -133,11 +131,6 @@ public partial class LineWindow : Window
             _source.AddHook(NoActivateHook);
             ApplyPlacement(log: true);
             ApplyRegion();
-            // 底板与线同屏对齐；先 Show 让它成为较底层的窗口，LineWindow 始终画在它上面。
-            _backdrop.Show();
-            // 两个窗口都是 topmost，单靠创建顺序不可靠（重建/DPI 变化后可能反了，
-            // 底板压住相框 → 截图后"图不显示"）。显式把底板压到条子下面。
-            PlaceAboveBackdrop();
         };
 
         // SourceInitialized 之后 WPF 还可能按自己的 DIP 尺寸再摆一次；Loaded 是最后一次纠偏。
@@ -161,7 +154,6 @@ public partial class LineWindow : Window
             UnsubscribeStore();
             _source?.RemoveHook(NoActivateHook);
             _source = null;
-            _backdrop.CloseWindow();
         };
 
         Stage.Children.Add(_rope);
@@ -198,7 +190,6 @@ public partial class LineWindow : Window
         UnsubscribeStore();
         _source?.RemoveHook(NoActivateHook);
         _source = null;
-        _backdrop.CloseWindow();
     }
 
     private void UnsubscribeStore()
@@ -246,7 +237,6 @@ public partial class LineWindow : Window
         Log.Info($"line DPI 变化 device={DeviceName} {oldDpi.DpiScaleX:0.###}→{newDpi.DpiScaleX:0.###} " +
                  $"dip={Width:0.##}x{Height:0.##}");
 
-        _backdrop.UpdateScale(scale);
         ApplyPlacement(log: true);
         LayoutPegs();   // 内含 ApplyRegion
         ApplyRegion();
@@ -624,7 +614,6 @@ public partial class LineWindow : Window
 
         var slideSettled = _spring.Step(dt);
         Slide.Y = _spring.Value;
-        _backdrop.SetSlideOffset(Slide.Y);   // 底板的 Slide 与线共用同一个位移值，绝不脱节
 
         var pegsSettled = true;
         foreach (var peg in _ordered)
@@ -654,7 +643,6 @@ public partial class LineWindow : Window
         _openedAtTick = Environment.TickCount64;   // 重新给宽限期
         if (!IsVisible) Show();
         _spring.Target = 0;
-        _backdrop.SetSlideOffset(_spring.Value);
         StartTicking();
         StartCursorWatch();
     }
@@ -670,7 +658,6 @@ public partial class LineWindow : Window
         _openedAtTick = Environment.TickCount64;
         _spring.JumpTo(0);
         Slide.Y = 0;
-        _backdrop.SetSlideOffset(0);
         _regionSlideY = double.NaN;
         if (!IsVisible) Show();
         ApplyRegion();
@@ -682,7 +669,6 @@ public partial class LineWindow : Window
         if (_closed) return;
         IsOpen = false;
         _spring.Target = -LineHeight;
-        _backdrop.SetSlideOffset(_spring.Value);
         StartTicking();
         // 收起是明确的用户指令，同时撤销任何挂起的自动收起，避免动画期间再被 tick 误拽。
         _retractTimer.Stop();
@@ -772,50 +758,17 @@ public partial class LineWindow : Window
     }
 
     /// <summary>
-    /// 把底板压到条子下面，保证相框永远画在底板之上。
-    ///
-    /// SetWindowPos 的第二个参数是"插到这个窗口之后（Z 序更靠下）"，
-    /// 所以要把 <b>底板</b> 插到 <b>条子</b> 之后，而不是反过来 —— 写反了相框就被
-    /// 220 DIP 的深色底板整个盖住，表现就是"截图后看不到图"。
-    /// </summary>
-    private void PlaceAboveBackdrop()
-    {
-        var mine = _source?.Handle ?? IntPtr.Zero;
-        var bed = _backdrop.Handle;
-        if (mine == IntPtr.Zero || bed == IntPtr.Zero) return;
-
-        NativeMethods.SetWindowPos(
-            bed, mine,
-            0, 0, 0, 0,
-            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
-    }
-
-    /// <summary>底板的滑出入口与线同步：收起时一起滑出屏顶，展开时一起滑下。</summary>
-    private void SyncBackdropVisibility()
-    {
-        if (_closed) return;
-        if (IsVisible) _backdrop.Show();
-        else _backdrop.Hide();
-    }
-
-    /// <summary>
-    /// 遮蔽基类 Show/Hide：截图前 App 调 line.Hide() 时底板也要一起藏，
-    /// 否则冻结帧里会留下 220 DIP 深色底板的残影；恢复时再一起放回。
+    /// 遮蔽基类 Show/Hide：截图前 App 调 line.Hide() 时窗口一起藏好，恢复时再放回。
+    /// （底板层已移除：条子现在直接浮在桌面上，不再有铺满屏幕的深色背景。）
     /// </summary>
     public new void Show()
     {
         if (_closed) return;
         base.Show();
-        SyncBackdropVisibility();
-        // 每次重新显示都重排一次层级：截图期间 Hide/Show 来回切换过，
-        // 两个 topmost 窗口的相对顺序可能被系统改掉。
-        PlaceAboveBackdrop();
     }
 
     public new void Hide()
     {
-        // 先藏底层底板再藏线，保证下层先走。
-        if (!_closed) _backdrop.Hide();
         base.Hide();
     }
 
