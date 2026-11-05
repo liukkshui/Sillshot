@@ -251,6 +251,16 @@ public sealed class ScreenManager : IDisposable
         foreach (var hotspot in _hotspots) hotspot.Show();
     }
 
+    /// <summary>全屏/锁屏/会话断开时禁用全部热区（复用 Hide/Show，不新增开关逻辑）。</summary>
+    public void SetHotspotsEnabled(bool enabled)
+    {
+        foreach (var hotspot in _hotspots)
+        {
+            if (enabled) hotspot.Show();
+            else hotspot.Hide();
+        }
+    }
+
     private void DisposeAll()
     {
         foreach (var line in _lines) line.Dispose();
