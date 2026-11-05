@@ -16,6 +16,10 @@ public partial class LineWindow : Window
 {
     public const double LineHeight = 220;
 
+    // 「离开收起」延迟（spec §7：鼠标移出条子 400ms 后自动收起）。
+    // 注意这是鼠标离开的收起延迟，与热区呼出/展开的 dwell 150ms 是两回事，别混。
+    private const int RetractDelayMs = 400;
+
     // 夹子占 19..41、绳线在 26..32：给 16..44 一条横贯全宽的“绳子带”，
     // 否则窗口 region 会把绳子和夹子裁掉，绳子只在相框后面露一截。
     private const double RopeBandTop = 16;
@@ -44,6 +48,7 @@ public partial class LineWindow : Window
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight };
     private readonly DispatcherTimer _ticker;
+    private readonly DispatcherTimer _retractTimer;
     private DateTime _lastTick;
     private Guid _lastNewestId;
     private int _lastCount = -1;
@@ -94,6 +99,14 @@ public partial class LineWindow : Window
         };
         _ticker.Tick += OnTick;
 
+        // 「离开收起」：鼠标移出条子后启动 400ms 计时，tick 到点且鼠标确已不在条子上才收起；
+        // 鼠标一回到条子上就取消，防止误收正在操作/刚截完图鼠标还停在屏顶的条子。
+        _retractTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(RetractDelayMs)
+        };
+        _retractTimer.Tick += OnRetractTick;
+
         SourceInitialized += (_, _) =>
         {
             WindowChrome.MakeToolWindow(this);
@@ -119,6 +132,8 @@ public partial class LineWindow : Window
             _closed = true;
             _ticker.Stop();
             _ticker.Tick -= OnTick;
+            _retractTimer.Stop();
+            _retractTimer.Tick -= OnRetractTick;
             UnsubscribeStore();
             _source?.RemoveHook(NoActivateHook);
             _source = null;
@@ -152,6 +167,8 @@ public partial class LineWindow : Window
         _closed = true;
         _ticker.Stop();
         _ticker.Tick -= OnTick;
+        _retractTimer.Stop();
+        _retractTimer.Tick -= OnRetractTick;
         UnsubscribeStore();
         _source?.RemoveHook(NoActivateHook);
         _source = null;
@@ -636,6 +653,37 @@ public partial class LineWindow : Window
         _spring.Target = -LineHeight;
         _backdrop.SetSlideOffset(_spring.Value);
         StartTicking();
+        // 收起是明确的用户指令，同时撤销任何挂起的自动收起，避免动画期间再被 tick 误拽。
+        _retractTimer.Stop();
+    }
+
+    /// <summary>
+    /// 鼠标进入条子：取消待收起的计时。正在操作条子（拖相框、点撤销、刚截完图鼠标还停在屏顶）
+    /// 时这点很关键——不能因为指针短暂越界就被 400ms 后误收。
+    /// </summary>
+    private void OnRootMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _retractTimer.Stop();
+    }
+
+    /// <summary>
+    /// 鼠标离开条子：启动 400ms 自动收起计时。tick 里还会再确认鼠标确实不在条子上才收，
+    /// 双重保险防误收（spec §7「离开收起」延迟）。
+    /// </summary>
+    private void OnRootMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_closed || !IsVisible) return;   // 截图 Hide 等不可见场景不该排自动收起
+        if (IsOpen && IsMouseOver) return;   // 元素切换时可能误报 Leave，指针仍在内就别排单
+        _retractTimer.Stop();
+        _retractTimer.Start();
+    }
+
+    private void OnRetractTick(object? sender, EventArgs e)
+    {
+        _retractTimer.Stop();
+        // 双重确认：计时走满 + 鼠标确实已不在条子上，才收起。
+        if (_closed || !IsOpen || IsMouseOver) return;
+        SlideOut();
     }
 
     /// <summary>底板的滑出入口与线同步：收起时一起滑出屏顶，展开时一起滑下。</summary>
