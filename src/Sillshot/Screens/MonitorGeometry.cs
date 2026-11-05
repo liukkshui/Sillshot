@@ -20,10 +20,9 @@ internal static class MonitorGeometry
 
     public static string Describe(Forms.Screen screen, ScreenGeometry g)
     {
-        var hotspot = g.PlacementRect(EdgeHotspot.HotspotHeight);
         return $"device={screen.DeviceName} primary={screen.Primary} " +
                $"bounds={g.PhysicalBounds} dpi={g.Scale * 96:0} scale={g.Scale:0.###} " +
                $"dip={g.DipWidth:0.##}x{g.DipHeight:0.##} " +
-               $"lineRect={g.PlacementRect(g.DipHeight)} hotspot={hotspot}";
+               $"lineRect={g.PlacementRect(g.DipHeight)}";
     }
 }

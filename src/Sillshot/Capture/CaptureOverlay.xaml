@@ -10,7 +10,9 @@
         <Image x:Name="Frozen" Stretch="Fill"
                RenderOptions.BitmapScalingMode="NearestNeighbor"/>
         <Canvas>
-            <Path x:Name="Dim" Fill="#73000000"/>
+            <!-- 暗幕：只在框选时压暗未选区，浓度刻意很淡（0x24 约 14%），
+                 保证用户仍能清楚看到屏幕内容再决定截哪里。 -->
+            <Path x:Name="Dim" Fill="#24000000"/>
             <Rectangle x:Name="Sel" Stroke="White" StrokeThickness="1.5" Visibility="Collapsed"/>
             <Border x:Name="SizeTag" Background="#CC000000" CornerRadius="4" Padding="6,2"
                     Visibility="Collapsed">

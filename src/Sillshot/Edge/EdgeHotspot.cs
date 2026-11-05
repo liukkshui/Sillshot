@@ -8,153 +8,117 @@ using Sillshot.Interop;
 
 namespace Sillshot.Edge;
 
+/// <summary>
+/// 屏幕顶边热区：光标贴到屏幕最顶端并停留一小会儿，就通知外层把条子滑出来。
+///
+/// 为什么不用 WPF 的 MouseEnter/MouseLeave：这个窗口是分层窗口（AllowsTransparency）+
+/// 逻辑上只占 1~3 DIP 高。实测在 region/分层窗口上 WPF 的进出事件并不可靠
+/// （裁掉的地方永远不产生 Enter，光标从别的窗口滑到顶部时也可能收不到），
+/// 于是"到顶就弹出"会时灵时不灵。这里改成 GetCursorPos 轮询：只要光标物理坐标
+/// 落在屏幕顶端那一条里，就算命中；离开就不再命中。判定完全由我们自己控制。
+/// </summary>
 public sealed class EdgeHotspot : IDisposable
 {
-    /// <summary>顶边热区的逻辑高度（DIP）；物理高度 = 3 DIP × 该屏缩放，由 ScreenGeometry 换算。</summary>
-    public const double HotspotHeight = 3;
+    /// <summary>命中判定的厚度（物理像素）：光标 y 距离屏幕顶边不超过它就算"贴到了"。</summary>
+    private const int HitBandPixels = 2;
 
-    private const int DwellThresholdMs = 150;
-    private const int PollIntervalMs = 50;
+    /// <summary>停留多久才算"想召唤条子"（毫秒）。太短会被鼠标擦过顶部误触发。</summary>
+    private const int DwellMs = 120;
 
-    // 分层窗口（AllowsTransparency）按像素 alpha 做命中测试：alpha = 0 的像素会穿透到
-    // 下面的窗口，`Brushes.Transparent` 的 3px 热区因此永远收不到鼠标。用 1/255 的
-    // 近全透明黑色：肉眼不可见，但 alpha > 0 让热区成为命中目标（spec §4 要求热区不穿透）。
-    private static readonly Brush HitTestableClear = CreateHitTestableClear();
+    private const int PollMs = 30;
 
-    private readonly Window _window;
+    /// <summary>触发后的冷却（毫秒）：光标一直停在顶边时不重复召唤条子。</summary>
+    private const int CooldownMs = 800;
+
+    private readonly ScreenGeometry _geometry;
     private readonly DwellTimer _dwell;
     private readonly DispatcherTimer _timer;
     private bool _closed;
+    /// <summary>光标当前是否已进入顶部带（用于"只 Enter 一次"，避免每帧重置 dwell 计时）。</summary>
+    private bool _insideTop;
+    /// <summary>上次触发的 TickCount64，用于冷却。</summary>
+    private long _lastTriggerTick;
 
     public event Action? Triggered;
 
-    /// <summary>本热区所在显示器的物理边界与缩放。</summary>
-    public ScreenGeometry Geometry { get; private set; }
-
-    /// <summary>ScreenManager 填的显示器标识，只用于日志。</summary>
     public string DeviceName { get; init; } = "";
+
+    public ScreenGeometry Geometry => _geometry;
 
     public EdgeHotspot(ScreenGeometry geometry)
     {
-        Geometry = geometry;
-        _dwell = new DwellTimer(new SystemClock(), TimeSpan.FromMilliseconds(DwellThresholdMs));
-        _window = new Window
-        {
-            WindowStyle = WindowStyle.None,
-            AllowsTransparency = true,
-            Background = HitTestableClear,
-            ShowInTaskbar = false,
-            Topmost = true,
-            ShowActivated = false,
-            ResizeMode = ResizeMode.NoResize,
-            // WPF 坐标是 DIP；真实外框在 SourceInitialized 里用物理像素钉死。
-            Left = geometry.Left / geometry.Scale,
-            Top = geometry.Top / geometry.Scale,
-            Width = geometry.DipWidth,
-            Height = HotspotHeight
-        };
-        _window.SourceInitialized += (_, _) =>
-        {
-            MakeNoActivate(_window);
-            ApplyPlacement(log: true);
-        };
-        _window.Loaded += OnWindowLoaded;
-        _window.SizeChanged += OnWindowSizeChanged;
-        _window.DpiChanged += OnDpiChanged;
-        _window.MouseEnter += (_, _) => _dwell.Enter();
-        _window.MouseLeave += (_, _) => _dwell.Leave();
+        _geometry = geometry;
+        _dwell = new DwellTimer(new SystemClock(), TimeSpan.FromMilliseconds(DwellMs));
 
         _timer = new DispatcherTimer(DispatcherPriority.Input)
         {
-            Interval = TimeSpan.FromMilliseconds(PollIntervalMs)
+            Interval = TimeSpan.FromMilliseconds(PollMs)
         };
-        _timer.Tick += (_, _) =>
+        _timer.Tick += OnPoll;
+    }
+
+    /// <summary>该显示器是否被光标贴着顶边命中。</summary>
+    public bool IsCursorAtTop()
+    {
+        var cursor = NativeMethods.CursorPhysical();
+        if (cursor is null) return false;
+
+        var x = cursor.Value.X;
+        var y = cursor.Value.Y;
+        var b = _geometry.PhysicalBounds;
+
+        return x >= b.Left && x < b.Right
+            && y >= b.Top && y < b.Top + HitBandPixels;
+    }
+
+    private void OnPoll(object? sender, EventArgs e)
+    {
+        if (_closed) return;
+
+        var atTop = IsCursorAtTop();
+
+        if (atTop)
         {
-            if (_dwell.Tick()) Triggered?.Invoke();
-        };
-    }
+            // 只在"刚进入"时 Enter 一次，不能每帧都调 —— DwellTimer.Enter 会重置计时起点，
+            // 每 30ms 重置一次就永远攒不够 DwellMs，热区也就永远不触发。
+            if (!_insideTop)
+            {
+                _insideTop = true;
+                _dwell.Enter();
+            }
 
-    private static Brush CreateHitTestableClear()
-    {
-        var brush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-        brush.Freeze();
-        return brush;
-    }
+            if (_dwell.Tick())
+            {
+                // 触发后冷却：光标一直停在顶边时不能每 120ms 重复召唤，
+                // 否则条子会被反复 SlideIn、动画永远重头开始。
+                if (Environment.TickCount64 - _lastTriggerTick >= CooldownMs)
+                {
+                    _lastTriggerTick = Environment.TickCount64;
+                    Log.Debug($"hotspot 命中 device={DeviceName}");
+                    Triggered?.Invoke();
+                }
 
-    /// <summary>工具窗口 + 不激活：不出现在 Alt+Tab、点击/悬停都不抢焦点。</summary>
-    private static void MakeNoActivate(Window window)
-    {
-        var hwnd = new WindowInteropHelper(window).Handle;
-        if (hwnd == IntPtr.Zero) return;
-
-        var ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
-        ex |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex));
-    }
-
-    private void OnWindowLoaded(object? sender, RoutedEventArgs e) => ApplyPlacement(log: false);
-
-    private void OnWindowSizeChanged(object? sender, SizeChangedEventArgs e) => EnsurePlacement();
-
-    /// <summary>
-    /// 热区高度保持 3 DIP，但物理高度随缩放变化（125% → 4px，150% → 5px）。
-    /// </summary>
-    private void ApplyPlacement(bool log)
-    {
-        var hwnd = new WindowInteropHelper(_window).Handle;
-        if (hwnd == IntPtr.Zero) return;
-
-        var g = Geometry;
-        var physical = g.PlacementRect(HotspotHeight);
-        var ok = NativeMethods.SetWindowPos(
-            hwnd, NativeMethods.HWND_TOPMOST,
-            physical.Left, physical.Top, physical.Width, physical.Height,
-            NativeMethods.SWP_NOACTIVATE);
-
-        if (!log) return;
-
-        NativeMethods.GetWindowRect(hwnd, out var rect);
-        var dpi = VisualTreeHelper.GetDpi(_window);
-        Log.Info(
-            $"hotspot 放置 device={DeviceName} bounds={g.PhysicalBounds} " +
-            $"rect={rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top} " +
-            $"actual={_window.ActualWidth:0.##}x{_window.ActualHeight:0.##}dip " +
-            $"dpi={dpi.DpiScaleX:0.###} ok={ok}");
-    }
-
-    /// <summary>缩放变化：物理边界不变，DIP 宽度与物理高度按新缩放重算。</summary>
-    private void OnDpiChanged(object? sender, DpiChangedEventArgs e)
-    {
-        var scale = e.NewDpi.DpiScaleX > 0 ? e.NewDpi.DpiScaleX : Geometry.Scale;
-        Geometry = Geometry.WithScale(scale);
-        _window.Width = Geometry.DipWidth;
-        Log.Info($"hotspot DPI 变化 device={DeviceName} {e.OldDpi.DpiScaleX:0.###}→{e.NewDpi.DpiScaleX:0.###} " +
-                 $"width={_window.Width:0.##}dip height={HotspotHeight:0.##}dip");
-        ApplyPlacement(log: true);
-    }
-
-    private void EnsurePlacement()
-    {
-        var expectedHeight = Geometry.ToDip(Geometry.PlacementRect(HotspotHeight).Height);
-        if (Math.Abs(_window.ActualWidth - Geometry.DipWidth) > 0.5 ||
-            Math.Abs(_window.ActualHeight - expectedHeight) > 0.5)
+                _insideTop = false;   // 本次已处理，离开再进来才能重新计
+            }
+        }
+        else
         {
-            ApplyPlacement(log: false);
+            _insideTop = false;
+            _dwell.Leave();
         }
     }
 
     public void Show()
     {
         if (_closed) return;
-        _window.Show();
-        _timer.Start();
+        if (!_timer.IsEnabled) _timer.Start();
     }
 
-    /// <summary>截图期间把热区藏起来，避免压在覆盖层上。</summary>
     public void Hide()
     {
+        if (_closed) return;
         _timer.Stop();
-        if (_window.IsVisible) _window.Hide();
+        _dwell.Leave();
     }
 
     public void Close()
@@ -162,10 +126,7 @@ public sealed class EdgeHotspot : IDisposable
         if (_closed) return;
         _closed = true;
         _timer.Stop();
-        _window.Loaded -= OnWindowLoaded;
-        _window.SizeChanged -= OnWindowSizeChanged;
-        _window.DpiChanged -= OnDpiChanged;
-        if (_window.IsLoaded || _window.IsVisible) _window.Close();
+        _timer.Tick -= OnPoll;
     }
 
     public void Dispose() => Close();
