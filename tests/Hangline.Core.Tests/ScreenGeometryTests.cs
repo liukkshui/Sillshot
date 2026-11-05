@@ -95,7 +95,7 @@ public class ScreenGeometryTests
     [InlineData(1.5, 5)]
     [InlineData(1.75, 5)]
     [InlineData(2.0, 6)]
-    public void HotspotHeightRoundsUpToWholePixels(double scale, int expected)
+    public void HotspotHeightRoundsToNearestPixel(double scale, int expected)
     {
         var g = new ScreenGeometry(0, 0, 1920, 1080, scale);
         Assert.Equal(expected, g.PlacementRect(3).Height);

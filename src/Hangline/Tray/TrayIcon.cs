@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 using Hangline.Diagnostics;
+using Hangline.Interop;
 
 namespace Hangline.Tray;
 
@@ -17,11 +18,18 @@ public sealed class TrayIcon : IDisposable
     /// <summary>菜单弹出时现问一次：撤销项能不能点以 store 的真实状态为准。</summary>
     public Func<bool>? CanUndo { get; set; }
 
+    /// <summary>
+    /// 「截图」/「显示/隐藏」的菜单文案默认带缺省快捷键；设置窗改了热键后由 App 注入当前
+    /// 文本，让菜单提示与实际组合一致（不做完整订阅，够用即止）。
+    /// </summary>
+    public string? CaptureMenuText { get; set; }
+    public string? ToggleLineMenuText { get; set; }
+
     private ToolStripMenuItem? _undoItem;
 
     public TrayIcon()
     {
-        _ownedIcon = LoadIcon();
+        _ownedIcon = IconFactory.CreateTrayIcon();
         _icon = new NotifyIcon
         {
             Icon = _ownedIcon,
@@ -47,17 +55,21 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("设置…", null, (_, _) => OpenSettings?.Invoke());
         menu.Items.Add("退出", null, (_, _) => QuitRequested?.Invoke());
-        menu.Opening += (_, _) => _undoItem!.Enabled = CanUndo?.Invoke() == true;
+        menu.Opening += (_, _) =>
+        {
+            _undoItem!.Enabled = CanUndo?.Invoke() == true;
+            // 每次弹出前按当前设置刷新标题：App 改过 CaptureMenuText / ToggleLineMenuText 即生效。
+            if (!string.IsNullOrWhiteSpace(CaptureMenuText))
+                ((ToolStripMenuItem)menu.Items[0]).Text = CaptureMenuText!;
+            if (!string.IsNullOrWhiteSpace(ToggleLineMenuText))
+                ((ToolStripMenuItem)menu.Items[1]).Text = ToggleLineMenuText!;
+        };
         return menu;
     }
 
     public Action? OpenSettings { get; set; }
 
-    private static Icon LoadIcon()
-    {
-        // 临时图标：用系统图标，M6 换成自绘 .ico
-        return SystemIcons.Application;
-    }
+    private static Icon LoadIcon() => IconFactory.CreateTrayIcon();
 
     public void Dispose()
     {
