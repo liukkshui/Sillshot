@@ -10,4 +10,41 @@ public sealed class AppSettings
     public bool WriteTempFiles { get; set; } = true;
     public bool LaunchAtLogin { get; set; }
     public string Language { get; set; } = "zh-CN";
+
+    /// <summary>
+    /// 绳子/夹子配色：<c>auto</c>=按桌面亮度自动切；<c>light</c>=固定亮色；
+    /// <c>dark</c>=固定暗色；<c>grey</c>=固定中性灰（双色描边，深浅背景都看得清）。
+    /// </summary>
+    public string LineColorMode { get; set; } = LineColorModeValue.Auto;
+}
+
+/// <summary>配色模式的取值与解析（字符串进 JSON，这里集中管，免得各处散落魔法值）。</summary>
+public static class LineColorModeValue
+{
+    public const string Auto = "auto";
+    public const string Light = "light";
+    public const string Dark = "dark";
+    public const string Grey = "grey";
+
+    /// <summary>解析用户填的字符串；无法识别时回退到 auto。</summary>
+    public static string Normalize(string? value)
+    {
+        var v = (value ?? "").Trim().ToLowerInvariant();
+        return v switch
+        {
+            Light => Light,
+            Dark => Dark,
+            Grey => Grey,
+            _ => Auto,
+        };
+    }
+
+    /// <summary>给设置界面用的中文标签。</summary>
+    public static string Describe(string value) => Normalize(value) switch
+    {
+        Light => "固定亮色",
+        Dark => "固定暗色",
+        Grey => "中性灰（推荐，深浅背景都清楚）",
+        _ => "自动识别桌面深浅",
+    };
 }

@@ -23,6 +23,7 @@ public sealed class ScreenManager : IDisposable
 
     private readonly ShotStore _store;
     private readonly bool _allowTempFiles;
+    private string _lineColorMode;
     private readonly Dispatcher _dispatcher;
     private readonly List<LineWindow> _lines = new();
     private readonly List<EdgeHotspot> _hotspots = new();
@@ -35,10 +36,11 @@ public sealed class ScreenManager : IDisposable
     private bool _hasTopology;
     private string _topology = "";
 
-    public ScreenManager(ShotStore store, bool allowTempFiles = true)
+    public ScreenManager(ShotStore store, bool allowTempFiles = true, string lineColorMode = LineColorModeValue.Auto)
     {
         _store = store;
         _allowTempFiles = allowTempFiles;
+        _lineColorMode = LineColorModeValue.Normalize(lineColorMode);
         _dispatcher = Dispatcher.CurrentDispatcher;
         _rebuildTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
         {
@@ -64,6 +66,9 @@ public sealed class ScreenManager : IDisposable
 
         Rebuild();
     }
+
+    /// <summary>改配色模式：下一次重建时生效（配色的窗口属性是 init-only）。</summary>
+    public void SetLineColorMode(string mode) => _lineColorMode = LineColorModeValue.Normalize(mode);
 
     public IReadOnlyList<LineWindow> Lines => _lines;
     public LineWindow? PrimaryLine => _lines.FirstOrDefault(l => l.IsPrimary) ?? _lines.FirstOrDefault();
@@ -194,7 +199,8 @@ public sealed class ScreenManager : IDisposable
                 {
                     DeviceName = screen.DeviceName,
                     IsPrimary = string.Equals(screen.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase),
-                    AllowTempFiles = _allowTempFiles
+                    AllowTempFiles = _allowTempFiles,
+                    LineColorMode = _lineColorMode
                 };
                 var hotspot = new EdgeHotspot(geometry) { DeviceName = screen.DeviceName };
                 hotspot.Triggered += () => LineRequested?.Invoke(line);

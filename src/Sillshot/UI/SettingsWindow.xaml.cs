@@ -1,10 +1,28 @@
 using System.Windows;
+using System.Windows.Controls;
 using Sillshot.Core;
 
 namespace Sillshot.UI;
 
 public partial class SettingsWindow : Window
 {
+    // 下拉项的索引 ↔ 模式字符串。顺序与 XAML 里的 ComboBoxItem 一致。
+    private static readonly string[] Modes =
+    {
+        LineColorModeValue.Auto,
+        LineColorModeValue.Grey,
+        LineColorModeValue.Light,
+        LineColorModeValue.Dark,
+    };
+
+    private static readonly string[] Hints =
+    {
+        "每次展开前采样桌面亮度，深色桌面用白绳、浅色桌面用黑绳。",
+        "双色描边（深灰轮廓 + 浅灰内芯），任何背景下都能看清，最省心。",
+        "始终用白绳白夹子，适合深色壁纸。",
+        "始终用近黑绳，适合浅色壁纸。",
+    };
+
     private readonly AppSettings _settings;
     private readonly string _path;
     private readonly Func<AppSettings, bool> _applyHotkeys;
@@ -22,6 +40,23 @@ public partial class SettingsWindow : Window
         MaxShots.ValueChanged += (_, _) =>
             MaxShotsLabel.Text = $"绳上最多保留：{(int)MaxShots.Value} 张";
         MaxShotsLabel.Text = $"绳上最多保留：{settings.MaxShots} 张";
+
+        LineColor.SelectedIndex = IndexOf(settings.LineColorMode);
+        UpdateLineColorHint();
+        LineColor.SelectionChanged += (_, _) => UpdateLineColorHint();
+    }
+
+    private static int IndexOf(string mode)
+    {
+        var normalized = LineColorModeValue.Normalize(mode);
+        var index = Array.IndexOf(Modes, normalized);
+        return index >= 0 ? index : 0;
+    }
+
+    private void UpdateLineColorHint()
+    {
+        var index = Math.Clamp(LineColor.SelectedIndex, 0, Hints.Length - 1);
+        LineColorHint.Text = Hints[index];
     }
 
     private void OnSave(object sender, RoutedEventArgs e)
@@ -34,7 +69,8 @@ public partial class SettingsWindow : Window
             TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
             WriteTempFiles = _settings.WriteTempFiles,
             LaunchAtLogin = _settings.LaunchAtLogin,
-            Language = _settings.Language
+            Language = _settings.Language,
+            LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
         };
 
         if (!HotkeyGesture.TryParse(next.HotkeyCapture, out _, out _) ||
