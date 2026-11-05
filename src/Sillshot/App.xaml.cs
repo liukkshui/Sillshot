@@ -36,15 +36,21 @@ public partial class App : Application
 
     private void OnSessionLocked()
     {
-        if (_screens is null) return;
-        _screens.SetHotspotsEnabled(false);
-        foreach (var line in _screens.Lines) line.SlideOut();
+        // SystemEvents.SessionSwitch 在自己的线程上触发：所有 WPF/Dispatcher 操作必须
+        // 回 UI 线程执行，否则跨线程访问 DispatcherTimer/Canvas/Window 会抛异常。
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_screens is null) return;
+            _screens.SetHotspotsEnabled(false);
+            foreach (var line in _screens.Lines) line.SlideOut();
+        });
     }
 
     private void OnSessionUnlocked()
     {
-        // 解锁后热点是否回来，取决于此刻前台是否还停在全屏/演示模式。
-        _screens?.SetHotspotsEnabled(!FullScreenWatcher.IsFullScreenNow());
+        // 同上：SystemEvents 线程上只能查 IsFullScreenNow()（纯 P/Invoke），UI 操作仍要 marshal。
+        var fullScreen = FullScreenWatcher.IsFullScreenNow();
+        Dispatcher.InvokeAsync(() => _screens?.SetHotspotsEnabled(!fullScreen));
     }
 
     protected override void OnStartup(StartupEventArgs e)
