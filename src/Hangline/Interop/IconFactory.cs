@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Text;
 
 namespace Hangline.Interop;
 
@@ -90,7 +91,7 @@ public static class IconFactory
         // 布局：ICONDIR（6 字节）+ 每图 DECL（16 字节）→ 图标数据。
         var dataOffset = 6 + 16 * 2;
         using var ms = new MemoryStream();
-        using (var writer = new BinaryWriter(ms))
+        using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
         {
             writer.Write((ushort)0);   // 保留
             writer.Write((ushort)1);   // 类型：图标
