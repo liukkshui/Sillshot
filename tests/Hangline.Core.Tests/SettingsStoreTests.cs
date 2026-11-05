@@ -99,4 +99,21 @@ public class SettingsStoreTests
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
+    [Fact]
+    public void SaveLeavesNoTempLeftoverAndProducesLoadableFile()
+    {
+        // 原子写承诺：Save 结束后只有目标文件，不留 .tmp 半截档（写中断时才可能留，最后也会尽力清）。
+        var dir = Path.Combine(Path.GetTempPath(), $"hl-tmp-{Guid.NewGuid():N}");
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            SettingsStore.Save(new AppSettings { MaxShots = 42 }, path);
+
+            Assert.True(File.Exists(path));
+            Assert.Empty(Directory.EnumerateFiles(dir, "*.tmp"));
+            Assert.Equal(42, SettingsStore.Load(path).MaxShots);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
 }
