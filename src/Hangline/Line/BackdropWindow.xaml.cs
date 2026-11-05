@@ -110,13 +110,6 @@ public partial class BackdropWindow : Window
         ApplyPlacement(log: true);
     }
 
-    /// <summary>线收起来时同步收起底板：由 LineWindow.SlideOut 触发，目标位移与 LineHeight 一致。</summary>
-    public void JumpTo(double slideDip)
-    {
-        if (_closed) return;
-        Slide.Y = slideDip;
-    }
-
     /// <summary>重建/退出时关掉窗口（与 LineWindow 生死与共）。</summary>
     public void CloseWindow()
     {

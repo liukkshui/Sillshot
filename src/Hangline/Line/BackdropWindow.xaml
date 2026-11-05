@@ -14,6 +14,13 @@
         <Grid.RenderTransform>
             <TranslateTransform x:Name="Slide"/>
         </Grid.RenderTransform>
-        <Border x:Name="Backdrop" Background="#E6101014" CornerRadius="0,0,18,18"/>
+        <!--
+            底板只覆盖顶部 BackdropHeight(220) DIP 的圆角条，绝不能铺满整窗：
+            窗口外框被钉成整屏（ApplyPlacement），Grid 默认 Stretch 会把下面的 Border 拉成整屏，
+            那会画出一整块深色矩形盖暗屏幕（T13 bug）。Height/VerticalAlignment 与
+            BackdropWindow.BackdropHeight 常量一致，限高后只盖顶部条带，桌布其余部分露出桌面。
+        -->
+        <Border x:Name="Backdrop" Background="#E6101014" CornerRadius="0,0,18,18"
+                Height="220" VerticalAlignment="Top"/>
     </Grid>
 </Window>
