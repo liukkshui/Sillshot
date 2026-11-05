@@ -93,7 +93,7 @@ public partial class App : Application
             Log.Info($"hotkey {id}");
             // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
             if (id == 1) Dispatcher.InvokeAsync(StartCapture);
-            else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(screens.Rebuild);
+            else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(() => screens.Rebuild(force: true));
         };
         if (!_hotkeys.Register(1, "Ctrl+Alt+S")) Log.Error("截图热键被占用");
         if (!_hotkeys.Register(2, "Ctrl+Alt+T")) Log.Error("切换热键被占用");
@@ -123,6 +123,9 @@ public partial class App : Application
         var hidden = new List<LineWindow>();
         try
         {
+            // 截图期间暂停屏幕重建并藏掉热区：覆盖层不能被热区压住，也不能被重建拆掉。
+            _screens?.SuspendForCapture();
+
             if (_screens is not null)
             {
                 foreach (var line in _screens.Lines)
@@ -171,9 +174,16 @@ public partial class App : Application
         }
         finally
         {
-            // 覆盖层关掉之后再把条子放回去（几块屏就放回几块）。
-            foreach (var line in hidden) line.Show();
+            // 先复位再恢复：截图期间攒下的重建会在 ResumeAfterCapture 里执行，旧窗口可能被关掉。
             _capturing = false;
+            _screens?.ResumeAfterCapture();
+
+            // 覆盖层关掉之后再把条子放回去（几块屏就放回几块）；重建关掉的旧窗口不能再 Show。
+            foreach (var line in hidden)
+            {
+                if (line.IsClosed || line.IsVisible) continue;
+                line.Show();
+            }
         }
     }
 

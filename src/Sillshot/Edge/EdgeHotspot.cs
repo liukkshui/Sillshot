@@ -24,6 +24,7 @@ public sealed class EdgeHotspot : IDisposable
     private readonly Window _window;
     private readonly DwellTimer _dwell;
     private readonly DispatcherTimer _timer;
+    private bool _closed;
 
     public event Action? Triggered;
 
@@ -57,8 +58,8 @@ public sealed class EdgeHotspot : IDisposable
             MakeNoActivate(_window);
             ApplyPlacement(log: true);
         };
-        _window.Loaded += (_, _) => ApplyPlacement(log: false);
-        _window.SizeChanged += (_, _) => EnsurePlacement();
+        _window.Loaded += OnWindowLoaded;
+        _window.SizeChanged += OnWindowSizeChanged;
         _window.DpiChanged += OnDpiChanged;
         _window.MouseEnter += (_, _) => _dwell.Enter();
         _window.MouseLeave += (_, _) => _dwell.Leave();
@@ -90,6 +91,10 @@ public sealed class EdgeHotspot : IDisposable
         ex |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
         NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex));
     }
+
+    private void OnWindowLoaded(object? sender, RoutedEventArgs e) => ApplyPlacement(log: false);
+
+    private void OnWindowSizeChanged(object? sender, SizeChangedEventArgs e) => EnsurePlacement();
 
     /// <summary>
     /// 热区高度保持 3 DIP，但物理高度随缩放变化（125% → 4px，150% → 5px）。
@@ -140,13 +145,25 @@ public sealed class EdgeHotspot : IDisposable
 
     public void Show()
     {
+        if (_closed) return;
         _window.Show();
         _timer.Start();
     }
 
-    public void Close()
+    /// <summary>截图期间把热区藏起来，避免压在覆盖层上。</summary>
+    public void Hide()
     {
         _timer.Stop();
+        if (_window.IsVisible) _window.Hide();
+    }
+
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        _timer.Stop();
+        _window.Loaded -= OnWindowLoaded;
+        _window.SizeChanged -= OnWindowSizeChanged;
         _window.DpiChanged -= OnDpiChanged;
         if (_window.IsLoaded || _window.IsVisible) _window.Close();
     }

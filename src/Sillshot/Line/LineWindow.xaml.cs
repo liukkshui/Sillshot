@@ -56,6 +56,9 @@ public partial class LineWindow : Window
 
     public bool IsOpen { get; private set; }
 
+    /// <summary>窗口已关（重建/退出）：调用方不能再 Show 它。</summary>
+    public bool IsClosed => _closed;
+
     /// <summary>本窗口所在显示器的物理边界与缩放；DPI/拓扑变化后由 ScreenManager 或 OnDpiChanged 更新。</summary>
     public ScreenGeometry Geometry { get; private set; }
 
@@ -118,6 +121,10 @@ public partial class LineWindow : Window
         _store.Changed += OnStoreChanged;
         ShotDragService.DragStarted += OnDragStarted;
         ShotDragService.DragEnded += OnDragEnded;
+
+        // 首帧不是“新图落下”：先把基线种好，避免刚建好的窗口重播落下动画并空转 ticker。
+        _lastCount = _store.Shots.Count;
+        _lastNewestId = NewestShotId();
         RebuildPegs();
     }
 
@@ -217,12 +224,7 @@ public partial class LineWindow : Window
             .Select(x => x.Shot)
             .ToList();
 
-        var newestId = _store.Shots
-            .Select((shot, index) => (Shot: shot, Index: index))
-            .OrderByDescending(x => x.Shot.CreatedAt)
-            .ThenByDescending(x => x.Index)
-            .Select(x => x.Shot.Id)
-            .FirstOrDefault();
+        var newestId = NewestShotId();
 
         // 只拆真的离开 store 的相框；留下的复用实例，摆动/指针状态都不丢。
         var keep = new HashSet<Guid>(ordered.Select(s => s.Id));
@@ -256,8 +258,9 @@ public partial class LineWindow : Window
 
         LayoutPegs();
 
-        // 只有“真的多了一张、而且最新那张换了”才播落下；删除/重钉/撤销旧图都不甩。
-        if (ordered.Count > _lastCount && newestId != Guid.Empty && newestId != _lastNewestId)
+        // 只有“真的多了一张、而且最新那张换了、条子确实在屏幕上”才播落下；
+        // 删除/重钉/撤销旧图、以及截图期间往隐藏条子里加图都不甩。
+        if (IsVisible && ordered.Count > _lastCount && newestId != Guid.Empty && newestId != _lastNewestId)
         {
             if (_pegById.TryGetValue(newestId, out var newestPeg))
             {
@@ -268,6 +271,17 @@ public partial class LineWindow : Window
 
         _lastCount = ordered.Count;
         _lastNewestId = newestId;
+    }
+
+    /// <summary>store 里“最新”的那张（创建时间最近；同一时刻取列表靠后的）。</summary>
+    private Guid NewestShotId()
+    {
+        return _store.Shots
+            .Select((shot, index) => (Shot: shot, Index: index))
+            .OrderByDescending(x => x.Shot.CreatedAt)
+            .ThenByDescending(x => x.Index)
+            .Select(x => x.Shot.Id)
+            .FirstOrDefault();
     }
 
     private void LayoutPegs()
@@ -580,6 +594,7 @@ public partial class LineWindow : Window
 
     public void SlideIn()
     {
+        if (_closed) return;
         IsOpen = true;
         if (!IsVisible) Show();
         _spring.Target = 0;
@@ -592,6 +607,7 @@ public partial class LineWindow : Window
     /// </summary>
     public void ShowRestored()
     {
+        if (_closed) return;
         IsOpen = true;
         _spring.JumpTo(0);
         Slide.Y = 0;
@@ -602,6 +618,7 @@ public partial class LineWindow : Window
 
     public void SlideOut()
     {
+        if (_closed) return;
         IsOpen = false;
         _spring.Target = -LineHeight;
         StartTicking();
