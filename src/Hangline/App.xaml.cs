@@ -114,7 +114,7 @@ public partial class App : Application
         ShotDragService.CleanCache();
 
         // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
-        var screens = new ScreenManager(store, _settings.WriteTempFiles);
+        var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode);
         _screens = screens;
         screens.LineRequested += line => line.SlideIn();
         screens.ScreensChanged += () =>
@@ -201,6 +201,13 @@ public partial class App : Application
         if (_store.MaxShots != next.MaxShots) _store.MaxShots = next.MaxShots;
         var ttl = TimeSpan.FromMinutes(next.TtlMinutes);
         if (_store.Ttl != ttl) _store.Ttl = ttl;
+
+        // 配色模式是 LineWindow 的 init-only 属性，改不了只能重建；只在真的变了才折腾。
+        if (LineColorModeValue.Normalize(_settings.LineColorMode) != LineColorModeValue.Normalize(next.LineColorMode))
+        {
+            _screens?.SetLineColorMode(next.LineColorMode);
+            _screens?.Rebuild(force: true);
+        }
     }
 
     /// <summary>热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。</summary>

@@ -37,11 +37,17 @@ public partial class PegView : UserControl
     private static readonly Brush LightClip = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF2)));
     private static readonly Brush DarkClip = Freeze(new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x2E)));
 
+    // 中性灰夹子：深灰主体 + 浅灰描边。跟绳子一样用双色，任何背景上都有轮廓。
+    private static readonly Brush GreyClip = Freeze(new SolidColorBrush(Color.FromRgb(0x6E, 0x6E, 0x74)));
+    private static readonly Brush GreyClipEdge = Freeze(new SolidColorBrush(Color.FromRgb(0xE0, 0xE0, 0xE4)));
+
     // 内描边：白框配白描边，黑框配黑描边，否则浅色桌面上的白框没有轮廓。
     private static readonly Brush LightFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)));
     private static readonly Brush DarkFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x33, 0x10, 0x10, 0x14)));
     private static readonly Brush LightFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)));
     private static readonly Brush DarkFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x14, 0x00, 0x00, 0x00)));
+    private static readonly Brush GreyFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x55, 0xC8, 0xC8, 0xD0)));
+    private static readonly Brush GreyFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0x80, 0x80, 0x88)));
 
     private readonly Spring _sway = new(0) { Damping = 12, Stiffness = 90 };
     private readonly ShotStore _store;
@@ -54,6 +60,7 @@ public partial class PegView : UserControl
     private bool _dragged;
     private bool _openOnPress;
     private bool _useLightForeground = true;
+    private LineTone _tone = LineTone.Light;
 
     public Shot Shot { get; }
 
@@ -70,18 +77,26 @@ public partial class PegView : UserControl
     }
 
     /// <summary>
-    /// true = 用亮色夹子/白描边（深色桌面）；false = 用深色夹子/黑描边（浅色桌面）。
-    /// 由 LineWindow 在展开前采样桌面亮度后统一切换。
+    /// 相框与夹子的配色。Grey 用双色（深灰主体 + 浅灰描边），深浅背景都能看清。
+    /// 由 LineWindow 在展开前决定，设置里也能固定成某一档。
     /// </summary>
-    public bool UseLightForeground
+    public LineTone Tone
     {
-        get => _useLightForeground;
+        get => _tone;
         set
         {
-            _useLightForeground = value;
+            _tone = value;
+            _useLightForeground = value == LineTone.Light;
             // 不做"值没变就跳过"：相框是重建时新建的，视觉状态必须每次重刷。
             RefreshPinned();
         }
+    }
+
+    /// <summary>兼容旧调用点：true = 亮色，false = 暗色。</summary>
+    public bool UseLightForeground
+    {
+        get => _useLightForeground;
+        set => Tone = value ? LineTone.Light : LineTone.Dark;
     }
 
     public PegView(Shot shot, ShotStore store, bool allowTempFiles)
@@ -115,15 +130,35 @@ public partial class PegView : UserControl
     /// <summary>钉住状态被 store 原地改了：只换夹子颜色，相框/位置/摆动都不动。</summary>
     public void RefreshPinned()
     {
-        ClipRing.Background = Shot.Pinned
-            ? PinnedClip
-            : _useLightForeground ? LightClip : DarkClip;
+        if (Shot.Pinned)
+        {
+            ClipRing.Background = PinnedClip;
+            ClipRing.BorderBrush = PinnedClip;
+            ClipRing.BorderThickness = new Thickness(1);
+            Frame.BorderBrush = PinnedClip;
+            Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
+            return;
+        }
 
-        // 钉住时夹子是琥珀色，描边也跟着偏暖一点，别在深色桌面上看不出轮廓。
-        Frame.BorderBrush = Shot.Pinned
-            ? PinnedClip
-            : _useLightForeground ? LightFrameBrush : DarkFrameBrush;
-        Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
+        switch (_tone)
+        {
+            case LineTone.Grey:
+                // 深灰主体 + 浅灰描边：浅背景靠描边、深背景靠主体，两边都有轮廓。
+                ClipRing.Background = GreyClip;
+                ClipRing.BorderBrush = GreyClipEdge;
+                ClipRing.BorderThickness = new Thickness(1);
+                Frame.BorderBrush = GreyFrameBrush;
+                Frame.Background = GreyFrameFill;
+                break;
+
+            default:
+                ClipRing.Background = _useLightForeground ? LightClip : DarkClip;
+                ClipRing.BorderBrush = _useLightForeground ? LightFrameBrush : DarkFrameBrush;
+                ClipRing.BorderThickness = new Thickness(1);
+                Frame.BorderBrush = _useLightForeground ? LightFrameBrush : DarkFrameBrush;
+                Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
+                break;
+        }
     }
 
     // ---------------- 手势 ----------------

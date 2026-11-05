@@ -65,6 +65,8 @@ public partial class LineWindow : Window
     private double _regionSlideY = double.NaN;
     /// <summary>当前配色：true=亮色（深色桌面）。展开前采样桌面亮度决定。</summary>
     private bool _useLightForeground = true;
+    /// <summary>当前配色档位（含中性灰）。</summary>
+    private LineTone _tone = LineTone.Light;
     /// <summary>这次展开开始的时间戳（Environment.TickCount64）：配合自动收起的宽限期。</summary>
     private long _openedAtTick;
     private HwndSource? _source;
@@ -88,6 +90,9 @@ public partial class LineWindow : Window
 
     /// <summary>拖出相框时是否同时写临时 PNG 文件（受设置窗 WriteTempFiles 控制）。</summary>
     public bool AllowTempFiles { get; init; } = true;
+
+    /// <summary>绳子/夹子配色模式：auto / light / dark / grey（见 AppSettings.LineColorMode）。</summary>
+    public string LineColorMode { get; init; } = LineColorModeValue.Auto;
 
     public LineWindow(ScreenGeometry geometry, ShotStore store)
     {
@@ -288,7 +293,7 @@ public partial class LineWindow : Window
             {
                 peg = new PegView(shot, _store, AllowTempFiles)
                 {
-                    UseLightForeground = _useLightForeground
+                    Tone = _tone
                 };
                 _pegById.Add(shot.Id, peg);
                 Stage.Children.Add(peg);
@@ -658,20 +663,34 @@ public partial class LineWindow : Window
     }
 
     /// <summary>
-    /// 采样条子将要覆盖的那条桌面带，统一切换绳子/夹子/描边的明暗。
-    /// 失败时 LightnessProbe 内部已回退为亮色并记日志，这里不需要再兜。
+    /// 按设置的配色模式决定绳子/夹子用哪一档：
+    /// auto 才去采样桌面亮度，其余三档直接用固定值，不花抓屏成本。
     /// </summary>
     private void RefreshForegroundForDesktop()
     {
-        var useLight = LightnessProbe.PreferLightForeground(Geometry);
-        _useLightForeground = useLight;
+        var tone = ResolveTone();
+        _tone = tone;
+        _useLightForeground = tone == LineTone.Light;
 
         // 无条件重新推到视觉层：不能因为"值没变"就跳过——
         // 相框是重建/增删时新建的，它们不会继承旧状态，必须每次展开都刷一遍。
-        _rope.UseLightForeground = useLight;
-        foreach (var peg in _ordered) peg.UseLightForeground = useLight;
+        _rope.Tone = tone;
+        foreach (var peg in _ordered) peg.Tone = tone;
 
-        Log.Debug($"前景配色 applied device={DeviceName} -> {(useLight ? "亮" : "暗")} pegs={_ordered.Count}");
+        Log.Debug($"前景配色 applied device={DeviceName} mode={LineColorMode} -> {tone} pegs={_ordered.Count}");
+    }
+
+    private LineTone ResolveTone()
+    {
+        switch (LineColorModeValue.Normalize(LineColorMode))
+        {
+            case LineColorModeValue.Light: return LineTone.Light;
+            case LineColorModeValue.Dark: return LineTone.Dark;
+            case LineColorModeValue.Grey: return LineTone.Grey;
+            default:
+                // auto：采样桌面亮度。深色桌面 → 亮色，浅色桌面 → 暗色。
+                return LightnessProbe.PreferLightForeground(Geometry) ? LineTone.Light : LineTone.Dark;
+        }
     }
 
     /// <summary>

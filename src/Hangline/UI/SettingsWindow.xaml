@@ -12,7 +12,19 @@
         <Slider x:Name="MaxShots" Minimum="5" Maximum="50"
                 TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"/>
         <TextBlock Text="自动清理（分钟，0 = 不清理）" Margin="0,0,0,4"/>
-        <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,18"/>
+        <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,14"/>
+
+        <!-- 绳子配色：中性灰用双色描边，深浅背景都看清。 -->
+        <TextBlock Text="绳子与夹子颜色" Margin="0,0,0,4"/>
+        <ComboBox x:Name="LineColor" Padding="6" Margin="0,0,0,4">
+            <ComboBoxItem Content="自动识别桌面深浅"/>
+            <ComboBoxItem Content="中性灰（推荐，深浅背景都清楚）"/>
+            <ComboBoxItem Content="固定亮色"/>
+            <ComboBoxItem Content="固定暗色"/>
+        </ComboBox>
+        <TextBlock x:Name="LineColorHint" Foreground="#666" FontSize="11"
+                   TextWrapping="Wrap" Margin="0,0,0,18"/>
+
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="保存" Width="88" Height="30" Click="OnSave"/>
             <Button Content="取消" Width="88" Height="30" Margin="8,0,0,0" IsCancel="True"/>

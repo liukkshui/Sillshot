@@ -26,9 +26,10 @@
             </Grid>
         </Border>
 
-        <!-- 夹子：颜色随桌面明暗切换（深色桌面用白夹子，浅色桌面用深灰夹子）。 -->
+        <!-- 夹子：颜色随桌面明暗/设置切换；灰色模式用深灰主体 + 浅灰描边保证任何背景都有轮廓。 -->
         <Border x:Name="ClipRing" Width="14" Height="22" CornerRadius="4"
-                Background="#FFF2F2F2" VerticalAlignment="Top" HorizontalAlignment="Center"
+                Background="#FFF2F2F2" BorderThickness="1" BorderBrush="Transparent"
+                VerticalAlignment="Top" HorizontalAlignment="Center"
                 Margin="0,5,0,0">
             <Border.Effect>
                 <DropShadowEffect x:Name="ClipShadow" BlurRadius="6" ShadowDepth="2"

@@ -69,4 +69,31 @@ public class SurfaceContrastTests
         Assert.Equal(0.5, SurfaceContrast.AverageLuminance(Array.Empty<byte>(), 0, 0, 10));
         Assert.Equal(0.5, SurfaceContrast.AverageLuminance(new byte[8], 4, 10, 1));   // stride 小于 width*4
     }
+
+    [Theory]
+    [InlineData("auto", LineColorModeValue.Auto)]
+    [InlineData("GREY ", LineColorModeValue.Grey)]
+    [InlineData(" grey", LineColorModeValue.Grey)]
+    [InlineData("light", LineColorModeValue.Light)]
+    [InlineData("Dark", LineColorModeValue.Dark)]
+    [InlineData("", LineColorModeValue.Auto)]
+    [InlineData(null, LineColorModeValue.Auto)]
+    [InlineData("nonsense", LineColorModeValue.Auto)]
+    public void NormalizesColorMode(string? input, string expected)
+    {
+        Assert.Equal(expected, LineColorModeValue.Normalize(input));
+    }
+
+    [Fact]
+    public void DefaultColorModeIsAuto()
+    {
+        Assert.Equal(LineColorModeValue.Auto, new AppSettings().LineColorMode);
+    }
+
+    [Fact]
+    public void GreyIsDescribedAsReadableOnAnyBackground()
+    {
+        // 中性灰这一档存在的理由就是"深浅背景都看得清"，文案里得说清楚。
+        Assert.Contains("推荐", LineColorModeValue.Describe(LineColorModeValue.Grey));
+    }
 }
