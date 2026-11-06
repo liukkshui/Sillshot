@@ -49,6 +49,23 @@ public static class ShotDragService
         return path;
     }
 
+    /// <summary>把便笺文本写成 UTF-8 .txt 供资源管理器/文本编辑器接收；返回文件路径。</summary>
+    public static string WriteTextTemp(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        Directory.CreateDirectory(CacheDir);
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff");
+        var path = Path.Combine(CacheDir, $"note-{stamp}.txt");
+        for (var i = 1; File.Exists(path); i++)
+        {
+            path = Path.Combine(CacheDir, $"note-{stamp}-{i}.txt");
+        }
+
+        File.WriteAllText(path, text);
+        return path;
+    }
+
     /// <summary>
     /// 按 id 从 store 重新取截图再拖——拖拽期间 store 可能已经把它淘汰/撤回了。
     /// 临时文件写不出来时只丢位图，拖拽本身仍然成立。
@@ -72,6 +89,32 @@ public static class ShotDragService
             DragStarted?.Invoke(shotId);
 
             var data = new DataObject();
+
+            // 文本便笺：拖纯文本 + （可选的）临时 .txt 文件；不参与图片逻辑。
+            if (shot.Kind == ShotKind.Text)
+            {
+                var text = shot.Text ?? string.Empty;
+                data.SetText(text);
+
+                if (allowTempFile)
+                {
+                    try
+                    {
+                        shot.TempPath ??= WriteTextTemp(text);
+                        data.SetFileDropList(new StringCollection { shot.TempPath });
+                    }
+                    catch (Exception ex)
+                    {
+                        // 缓存目录不可写（沙箱/权限）时退回只拖文本，不能连拖都拖不动。
+                        Log.Error($"写拖拽临时 .txt 失败，退回只拖文本 shot={shot.Id}", ex);
+                    }
+                }
+
+                var textEffects = DragDrop.DoDragDrop(source, data, DragDropEffects.Copy);
+                Log.Info($"拖出结束(文本) shot={shot.Id} effects={textEffects}");
+                return textEffects;
+            }
+
             data.SetImage(shot.Image);
 
             // 浏览器/网页上传框更认 image/png 这一口；多给一份不吃亏。
@@ -121,7 +164,7 @@ public static class ShotDragService
         }
     }
 
-    /// <summary>清掉 24 小时前的临时 PNG；启动时调一次。被占用删不掉的留着下次再说。</summary>
+    /// <summary>清掉 24 小时前的临时 PNG/便笺 .txt；启动时调一次。被占用删不掉的留着下次再说。</summary>
     public static int CleanCache()
     {
         try
@@ -130,23 +173,27 @@ public static class ShotDragService
 
             var cutoff = DateTime.Now.AddHours(-CleanupAgeHours);
             var deleted = 0;
-            foreach (var file in Directory.EnumerateFiles(CacheDir, "shot-*.png"))
+            // 截图 PNG + 便笺 .txt 一起清。
+            foreach (var pattern in new[] { "shot-*.png", "note-*.txt" })
             {
-                try
+                foreach (var file in Directory.EnumerateFiles(CacheDir, pattern))
                 {
-                    if (File.GetLastWriteTime(file) < cutoff)
+                    try
                     {
-                        File.Delete(file);
-                        deleted++;
+                        if (File.GetLastWriteTime(file) < cutoff)
+                        {
+                            File.Delete(file);
+                            deleted++;
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug($"删除缓存失败 {Path.GetFileName(file)}: {ex.Message}");
+                    catch (Exception ex)
+                    {
+                        Log.Debug($"删除缓存失败 {Path.GetFileName(file)}: {ex.Message}");
+                    }
                 }
             }
 
-            Log.Info($"清理截图缓存：删除 {deleted} 个 {CleanupAgeHours}h 前的临时文件");
+            Log.Info($"清理截图/便笺缓存：删除 {deleted} 个 {CleanupAgeHours}h 前的临时文件");
             return deleted;
         }
         catch (Exception ex)

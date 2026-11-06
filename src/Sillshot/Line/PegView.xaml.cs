@@ -92,7 +92,19 @@ public partial class PegView : UserControl
     public double CenterX { get; set; }
 
     /// <summary>相框本体相对 PegView 的矩形；命中测试/拖拽都以它为准。</summary>
-    public Rect FrameBounds => new((Width - Frame.Width) / 2, FrameTop, Frame.Width, Frame.Height);
+    public Rect FrameBounds
+    {
+        get
+        {
+            // 文本便笺走 NoteFrame（Frame 折叠且未设尺寸）。返回其上沿与宽带，便于动画/命中一致。
+            if (Shot.Kind == ShotKind.Text)
+            {
+                return new Rect((Width - NoteFrame.Width) / 2, FrameTop, NoteFrame.Width, NoteFrame.Height);
+            }
+
+            return new Rect((Width - Frame.Width) / 2, FrameTop, Frame.Width, Frame.Height);
+        }
+    }
 
     /// <summary>
     /// 动画中相框**可能**扫过的范围（DIP，PegView 局部坐标）。
@@ -185,6 +197,25 @@ public partial class PegView : UserControl
             Interval = TimeSpan.FromMilliseconds(LongPressMilliseconds)
         };
         _longPress.Tick += OnLongPressTick;
+
+        // 文本便笺：换一张便笺卡片（胶带+黄底+截断文字），不走图片相框。
+        if (shot.Kind == ShotKind.Text)
+        {
+            Frame.Visibility = Visibility.Collapsed;
+            NoteFrame.Visibility = Visibility.Visible;
+            NoteFrame.Width = 200;
+            NoteFrame.Height = 162;
+            NoteText.Text = shot.Text ?? string.Empty;
+            Width = 200;
+            Height = 204;
+
+            // 夹子/便笺配色与图片相框同一套逻辑（明暗/灰设置一致）。
+            RefreshPinned();
+
+            // 旋转轴 = 夹子中心（绳子穿过的位置），否则摆动时夹子会从绳子上滑开。
+            Body.RenderTransformOrigin = new Point(0.5, (ClipTop + ClipHeight / 2) / Height);
+            return;
+        }
 
         Preview.Source = shot.Image;
         SizeLabel.Text = $"{shot.Image.PixelWidth}×{shot.Image.PixelHeight}";   // 尺寸标签 11px YaHei UI
@@ -333,7 +364,7 @@ public partial class PegView : UserControl
             ReleaseMouseCapture();
 
             if (!wasPressed || wasDragged || opened) return;
-            CopyImage();
+            CopyOrCopyText();
         }
         catch (Exception ex)
         {
@@ -378,6 +409,14 @@ public partial class PegView : UserControl
 
     // ---------------- 菜单动作 ----------------
 
+    /// <summary>单击按条目类型分发：图片复制位图，文本复制文本。</summary>
+    private void CopyOrCopyText()
+    {
+        if (Shot.Kind == ShotKind.Text) CopyText();
+        else CopyImage();
+    }
+
+    /// <summary>单击复制位图回剪贴板。</summary>
     private void CopyImage()
     {
         if (!TryResolveShot(out var shot)) return;
@@ -391,9 +430,52 @@ public partial class PegView : UserControl
         Log.Info($"单击复制成功 shot={shot.Id} {shot.Image.PixelWidth}x{shot.Image.PixelHeight}");
     }
 
+    /// <summary>单击复制便笺文本回剪贴板。</summary>
+    private void CopyText()
+    {
+        if (!TryResolveShot(out var shot)) return;
+        var text = shot.Text ?? string.Empty;
+
+        if (!ClipboardService.TrySetText(text, out var error))
+        {
+            Log.Error($"单击复制文本失败 shot={shot.Id}: {error}");
+            return;
+        }
+
+        Log.Info($"单击复制文本成功 shot={shot.Id} 长度={text.Length}");
+    }
+
+    /// <summary>双击文本便笺：只读窗口显示全文（最小实现：MessageBox）。</summary>
+    private void OpenReadOnlyText()
+    {
+        if (!TryResolveShot(out var shot)) return;
+
+        try
+        {
+            var text = shot.Text ?? string.Empty;
+            var owner = Window.GetWindow(this);
+            if (owner is null)
+                MessageBox.Show(text, "内容", MessageBoxButton.OK, MessageBoxImage.Information);
+            else
+                MessageBox.Show(owner, text, "内容", MessageBoxButton.OK, MessageBoxImage.Information);
+            Log.Info($"展开便笺全文 shot={shot.Id} 长度={text.Length}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"展开便笺失败 shot={shot.Id}", ex);
+        }
+    }
+
     private void OpenShot()
     {
         if (!TryResolveShot(out var shot)) return;
+
+        // 文本便笺：双击展开读全文（最小实现用只读 MessageBox 显示）。
+        if (shot.Kind == ShotKind.Text)
+        {
+            OpenReadOnlyText();
+            return;
+        }
 
         // 双击与右键菜单「打开」都走这里。「打开」用 shell 按文件路径调系统看图/默认编辑器，
         // 必须要一个物理文件；WriteTempFiles=false（设置里关了临时文件）时不落盘，
@@ -428,6 +510,13 @@ public partial class PegView : UserControl
     {
         if (!TryResolveShot(out var shot)) return;
 
+        // 文本便笺：存成 UTF-8 .txt。
+        if (shot.Kind == ShotKind.Text)
+        {
+            SaveAsText();
+            return;
+        }
+
         try
         {
             var dialog = new SaveFileDialog
@@ -453,6 +542,39 @@ public partial class PegView : UserControl
         catch (Exception ex)
         {
             Log.Error($"另存为失败 shot={shot.Id}", ex);
+        }
+    }
+
+    /// <summary>便笺另存为 UTF-8 .txt（无 BOM）。</summary>
+    private void SaveAsText()
+    {
+        if (!TryResolveShot(out var shot)) return;
+
+        try
+        {
+            var dialog = new SaveFileDialog
+            {
+                Title = "保存便笺",
+                Filter = "文本文件|*.txt",
+                DefaultExt = ".txt",
+                AddExtension = true,
+                OverwritePrompt = true,
+                FileName = $"note-{shot.CreatedAt:yyyyMMdd-HHmmss}.txt"
+            };
+
+            var owner = Window.GetWindow(this);
+            var accepted = owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+            if (accepted != true) return;
+
+            // 用 UTF8Encoding(false) = 无 BOM。WPF 里默认 Encoding.UTF8 带 BOM，
+            // 拖到记事本第一行会出现零宽字符；显式去掉。
+            var utf8NoBom = new System.Text.UTF8Encoding(false);
+            File.WriteAllText(dialog.FileName, shot.Text ?? string.Empty, utf8NoBom);
+            Log.Info($"另存为便笺成功 shot={shot.Id} path={dialog.FileName}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"另存为便笺失败 shot={shot.Id}", ex);
         }
     }
 
@@ -621,6 +743,13 @@ public partial class PegView : UserControl
         FrameShadow.ShadowDepth = 5 + 16 * ratio + 8 * pullRatio;
         FrameShadow.BlurRadius = 22 + 26 * ratio + 18 * pullRatio;
         FrameShadow.Opacity = 0.42 + 0.18 * ratio - 0.20 * pullRatio;
+
+        // 便笺也要同步阴影：文本模式下相框 Collapsed，只有 NoteFrame 可见，否则便笺没有
+        // 摆动/下拽的投影，看着像贴在屏幕上的纸片而不是挂在绳上的便笺。
+        NoteShadow.Direction = FrameShadow.Direction;
+        NoteShadow.ShadowDepth = FrameShadow.ShadowDepth;
+        NoteShadow.BlurRadius = FrameShadow.BlurRadius;
+        NoteShadow.Opacity = FrameShadow.Opacity;
 
         // 夹子影子也放大一点，否则相框影子很重、夹子却很轻，看着不配套。
         ClipShadow.Opacity = 0.30 + 0.14 * ratio;

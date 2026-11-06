@@ -31,6 +31,30 @@
             </Grid>
         </Border>
 
+        <!-- 文本便笺：顶部胶带 + 黄底 + 截断文字（Kind==Text 时显示，图片相框 Collapsed）。 -->
+        <Border x:Name="NoteFrame" Visibility="Collapsed" Background="#FFFBE9"
+                CornerRadius="6" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0">
+            <Border.Effect>
+                <!-- 与相框同一个实时阴影，code-behind 一起更新，让便笺也有离屏幕的距离感。 -->
+                <DropShadowEffect x:Name="NoteShadow"
+                                  BlurRadius="24" ShadowDepth="6"
+                                  Opacity="0.35" Color="Black" Direction="270"/>
+            </Border.Effect>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="16"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Border Grid.Row="0" Background="#E8D8A0" CornerRadius="6,6,0,0"/>
+                <Border Grid.Row="0" Width="26" Height="16" Background="#F4E8C0"
+                        HorizontalAlignment="Left" Margin="0,0,0,0" CornerRadius="4,0,6,0"/>
+                <TextBlock Grid.Row="1" x:Name="NoteText" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                           FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#333"
+                           MaxHeight="140" Margin="6,4,6,6"
+                           TextAlignment="Left" HorizontalAlignment="Stretch"/>
+            </Grid>
+        </Border>
+
         <!-- 夹子：颜色随桌面明暗/设置切换；灰色模式用深灰主体 + 浅灰描边保证任何背景都有轮廓。 -->
         <Border x:Name="ClipRing" Width="14" Height="22" CornerRadius="4"
                 Background="#FFF2F2F2" BorderThickness="1" BorderBrush="Transparent"
