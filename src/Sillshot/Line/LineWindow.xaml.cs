@@ -513,23 +513,27 @@ public partial class LineWindow : Window
             }
 
             // 绳子横贯整条，必须给一条带子；相框各自一块。
-            // 动画中按最坏情况留大边（相框会甩出去、会被往下拽），否则 region 会切掉它；
-            // 静止时收回紧边，免得一大块透明区域挡着下面的窗口点不到。
+            //
+            // 摆动期间**直接给整块条子区域**，而不是逐相框算旋转包围盒。
+            // 之前用 PegView.AnimationBounds 按 30° 算包围盒，但它是静态估算，
+            // 实际摆动叠加下拽、阴影扩散、以及逐帧的滑动位移后经常差几像素，
+            // region 一裁就会露出下面的桌面 —— 视觉上就是"照片摆到某处突然变得像透视镜"。
+            // 摆动最多一两秒，这期间区域大一点不影响使用；静止后再收回紧边。
             var animating = AnyPegAnimating();
-            Add(0, RopeBandTop + slide, width, RopeBandBottom + slide);
-            foreach (var peg in _ordered)
-            {
-                var left = Canvas.GetLeft(peg);
-                var top = Canvas.GetTop(peg) + slide;
 
-                if (animating)
+            if (animating)
+            {
+                // 动画期间：整块条子都保留，绝不裁掉正在动的照片。
+                Add(0, slide, width, LineHeight + slide);
+            }
+            else
+            {
+                Add(0, RopeBandTop + slide, width, RopeBandBottom + slide);
+                foreach (var peg in _ordered)
                 {
-                    var anim = peg.AnimationBounds;
-                    Add(left + anim.Left, top + anim.Top,
-                        left + anim.Right, top + anim.Bottom);
-                }
-                else
-                {
+                    var left = Canvas.GetLeft(peg);
+                    var top = Canvas.GetTop(peg) + slide;
+
                     // 静止：相框正立，只需要一点点阴影余量。
                     Add(left - RegionPadX, top - RegionPadTop,
                         left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
