@@ -6,7 +6,15 @@
         ResizeMode="NoResize"
         AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop">
     <Grid x:Name="Root" RenderTransformOrigin="0,0"
-          MouseEnter="OnRootMouseEnter" MouseLeave="OnRootMouseLeave">
+          MouseEnter="OnRootMouseEnter" MouseLeave="OnRootMouseLeave"
+          MouseWheel="OnShelfMouseWheel"
+          PreviewMouseLeftButtonDown="OnShelfPreviewMouseDown"
+          PreviewMouseMove="OnShelfPreviewMouseMove"
+          PreviewMouseLeftButtonUp="OnShelfPreviewMouseUp"
+          ManipulationStarting="OnShelfManipulationStarting"
+          ManipulationDelta="OnShelfManipulationDelta"
+          ManipulationCompleted="OnShelfManipulationCompleted"
+          IsManipulationEnabled="True">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="Slide"/>
         </Grid.RenderTransform>

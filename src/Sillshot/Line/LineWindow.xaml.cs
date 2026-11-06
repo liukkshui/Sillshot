@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -55,6 +56,8 @@ public partial class LineWindow : Window
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight, Damping = 16 };
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
+    private readonly ShelfScroll _shelf;
+    private readonly Sillshot.Core.ViewportPage _viewport;
     /// <summary>常驻的光标轮询：条子静止时 ticker 会停，但"移开就收起"必须一直盯。</summary>
     private readonly DispatcherTimer _cursorWatch;
     private DateTime _lastTick;
@@ -79,6 +82,28 @@ public partial class LineWindow : Window
     /// <summary>窗口已关（重建/退出）：调用方不能再 Show 它。</summary>
     public bool IsClosed => _closed;
 
+    /// <summary>每屏最多显示的挂载数（视口宽度）。由 ScreenManager 在读设置后传入。</summary>
+    public int VisibleCount { get; set; } = 5;
+
+    /// <summary>设置窗改了「每屏显示数」：原位更新并立即按新窗口重排（ViewOffset 随之 clamp）。</summary>
+    public void SetVisibleCount(int count)
+    {
+        VisibleCount = Math.Clamp(count, 1, 20);
+        if (_closed) return;
+        RebuildPegs();
+    }
+
+    /// <summary>
+    /// 视口起始下标：绳子上只渲染 [ViewOffset, ViewOffset+VisibleCount) 的条目。
+    /// 写入时 clamp 到合法范围（由 <see cref="Sillshot.Core.ViewportPage"/> 保证）。
+    /// </summary>
+    public int ViewOffset => _viewport.Offset;
+
+    /// <summary>
+    /// 已渲染的可见条数（= min(VisibleCount, 剩余未滑的部分)），供布局/region 使用。
+    /// </summary>
+    public int ViewCount => _viewport.Count;
+
     /// <summary>本窗口所在显示器的物理边界与缩放；DPI/拓扑变化后由 ScreenManager 或 OnDpiChanged 更新。</summary>
     public ScreenGeometry Geometry { get; private set; }
 
@@ -99,6 +124,8 @@ public partial class LineWindow : Window
         InitializeComponent();
         _store = store;
         Geometry = geometry;
+        _viewport = new Sillshot.Core.ViewportPage(VisibleCount);
+        _shelf = new ShelfScroll(this);
 
         // WPF 的 Left/Top/Width/Height 全是 DIP，这里只当作创建窗口时的提示；
         // 真实外框在 SourceInitialized 里用 SetWindowPos 按物理像素钉死。
@@ -276,8 +303,15 @@ public partial class LineWindow : Window
 
         var newestId = NewestShotId();
 
-        // 只拆真的离开 store 的相框；留下的复用实例，摆动/指针状态都不丢。
-        var keep = new HashSet<Guid>(ordered.Select(s => s.Id));
+        // 视口分页：只有 [ViewOffset, ViewOffset+VisibleCount) 的条目被渲染，其余在绳上
+        // 但屏幕外（不创建 PegView，节约）。SetLength 顺带把 ViewOffset clamp 回合法范围。
+        _viewport.VisibleCount = Math.Clamp(VisibleCount, 1, 20);
+        _viewport.SetLength(ordered.Count);
+        var windowStart = _viewport.Offset;
+        var window = ordered.Skip(windowStart).Take(_viewport.Count).ToList();
+
+        // 只拆真的离开视口（或不复存在）的相框；留下的复用实例，摆动/指针状态都不丢。
+        var keep = new HashSet<Guid>(window.Select(s => s.Id));
         foreach (var id in _pegById.Keys.Where(k => !keep.Contains(k)).ToList())
         {
             Stage.Children.Remove(_pegById[id]);
@@ -286,9 +320,9 @@ public partial class LineWindow : Window
 
         var newestZ = ordered.Count + 1;
         _ordered.Clear();
-        for (var i = 0; i < ordered.Count; i++)
+        for (var i = 0; i < window.Count; i++)
         {
-            var shot = ordered[i];
+            var shot = window[i];
             if (!_pegById.TryGetValue(shot.Id, out var peg))
             {
                 peg = new PegView(shot, _store, AllowTempFiles)
@@ -856,6 +890,80 @@ public partial class LineWindow : Window
     {
         if (_closed) return;
         if (!_cursorWatch.IsEnabled) _cursorWatch.Start();
+    }
+
+    // ---------------- 横向滚动（滚轮 / 拖绳 / 触摸板） ----------------
+    //
+    // 命中区域只收敛到「绳带 + 任一可见 PegView」，绝不扩散到整个窗口——
+    // 这样滚动既不挡窗口其余区域，也保持 region 裁走的地方「点击穿透」的现有行为
+    // （本窗口 WindowStyle=None 无系统标题栏按钮，但命中收紧到绳带同样安全）。
+
+    /// <summary>滚轮/拖绳/触摸板统一入口：偏移移 delta 步，动了才重建视口。</summary>
+    public void ScrollBy(int delta)
+    {
+        if (_closed) return;
+        var before = _viewport.Offset;
+        _viewport.ScrollBy(delta);
+        if (_viewport.Offset != before) RebuildPegs();
+    }
+
+    /// <summary>当前鼠标在窗口内的 DIP 坐标是否落在允许滚动的绳带 y 范围。</summary>
+    private bool IsInRopeBand(Point p) => p.Y >= RopeBandTop && p.Y <= RopeBandBottom;
+
+    private void OnShelfMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        _shelf.OnMouseWheel(e);
+        Log.Debug($"滚轮滚动 viewOffset={_viewport.Offset}/{_store.Shots.Count}");
+    }
+
+    private void OnShelfPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // 只在绳带命中时启动拖绳；点在相框上交给 PegView 自己的手势。
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        if (e.OriginalSource is PegView) return;   // 点 PegView 不抢它的手势
+        var p = e.GetPosition(Root);
+        if (!IsInRopeBand(p)) return;
+        _shelf.OnDragStart(p);
+    }
+
+    private void OnShelfPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        if (e.OriginalSource is PegView) return;
+        var p = e.GetPosition(Root);
+        if (p.Y < RopeBandTop || p.Y > RopeBandBottom) { _shelf.OnDragEnd(); return; }
+        _shelf.OnDragMove(p);
+    }
+
+    private void OnShelfPreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Released) return;
+        _shelf.OnDragEnd();
+    }
+
+    private void OnShelfManipulationStarting(object sender, ManipulationStartingEventArgs e)
+    {
+        // 触摸板两指平移只认横向。命中判定放 Delta 里按触点坐标做，starting 只定容器/模式。
+        e.ManipulationContainer = Root;
+        e.Mode = ManipulationModes.TranslateX;
+        e.Handled = true;
+    }
+
+    private void OnShelfManipulationDelta(object sender, ManipulationDeltaEventArgs e)
+    {
+        // 仅在绳带命中时才滚（触点落根窗口内绳带 y 范围）。
+        var origin = e.ManipulationOrigin;
+        if (origin.Y < RopeBandTop || origin.Y > RopeBandBottom)
+        {
+            e.Handled = false;
+            return;
+        }
+        _shelf.OnManipulationDelta(e.DeltaManipulation.Translation.X, e);
+    }
+
+    private void OnShelfManipulationCompleted(object sender, ManipulationCompletedEventArgs e)
+    {
+        _shelf.OnManipulationEnd();
     }
 
     // 点相框只做任务 9 的手势，绝不让条子抢前台/键盘焦点。

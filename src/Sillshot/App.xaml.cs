@@ -120,7 +120,7 @@ public partial class App : Application
         StartClearTimer();
 
         // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
-        var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode);
+        var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode, _settings.VisibleCount);
         _screens = screens;
         screens.LineRequested += line => line.SlideIn();
         screens.ScreensChanged += () =>
@@ -215,6 +215,12 @@ public partial class App : Application
         {
             _screens?.SetLineColorMode(next.LineColorMode);
             _screens?.Rebuild(force: true);
+        }
+
+        // 「每屏显示数」即时生效，不重建：直接把新窗口推进到每条线。
+        if (_settings.VisibleCount != next.VisibleCount)
+        {
+            _screens?.SetVisibleCount(next.VisibleCount);
         }
     }
 
