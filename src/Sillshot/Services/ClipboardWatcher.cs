@@ -22,6 +22,13 @@ public sealed class ClipboardWatcher : IDisposable
     private readonly ClipboardPolicy _policy;
     private readonly DispatcherTimer _timer;
 
+    /// <summary>
+    /// 一段外部文本成功上绳后触发。弹出条子与否由订阅方（App）按设置决定，
+    /// watcher 自己不做任何 UI 动作。DispatcherTimer 在创建它的线程（UI 线程）上
+    /// tick，所以订阅者在 UI 线程上被调用，无需再 marshal。
+    /// </summary>
+    public event Action? TextHung;
+
     [DllImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern uint GetClipboardSequenceNumber();
@@ -59,6 +66,8 @@ public sealed class ClipboardWatcher : IDisposable
 
             var shot = _store.AddText(fit);
             Log.Info($"文本上绳 shot={shot.Id} len={text.Length}");
+            // 只有真的挂上了才通知；订阅方内部再按 AutoShowOnCopy 决定弹不弹。
+            TextHung?.Invoke();
         }
         catch (Exception ex)
         {

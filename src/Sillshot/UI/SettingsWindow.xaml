@@ -25,6 +25,11 @@
         <TextBlock Text="自动清理（分钟，0 = 不清理）" Margin="0,0,0,4"/>
         <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,14"/>
 
+        <!-- 行为：截图/文本各自独立的「自动弹出条子」开关，互不影响。 -->
+        <TextBlock Text="行为" Margin="0,0,0,4"/>
+        <CheckBox x:Name="AutoShowShot" Content="截图后自动弹出晾衣绳" Margin="0,0,0,6"/>
+        <CheckBox x:Name="AutoShowCopy" Content="复制文本后自动弹出晾衣绳" Margin="0,0,0,14"/>
+
         <!-- 启动区：写入 HKCU 的 Run 项，保存时立刻生效。 -->
         <TextBlock Text="启动" Margin="0,0,0,4"/>
         <CheckBox x:Name="LaunchAtLogin" Content="开机自动启动" Margin="0,0,0,14"/>

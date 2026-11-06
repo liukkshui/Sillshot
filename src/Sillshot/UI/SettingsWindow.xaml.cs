@@ -65,6 +65,8 @@ public partial class SettingsWindow : Window
         UpdateLineColorHint();
         LineColor.SelectionChanged += (_, _) => UpdateLineColorHint();
         LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
+        AutoShowShot.IsChecked = settings.AutoShowOnScreenshot;
+        AutoShowCopy.IsChecked = settings.AutoShowOnCopy;
     }
 
     private static int IndexOf(string mode)
@@ -120,6 +122,9 @@ public partial class SettingsWindow : Window
             TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
             WriteTempFiles = _settings.WriteTempFiles,
             LaunchAtLogin = LaunchAtLogin.IsChecked == true,
+            // 两个「自动弹出条子」开关各自独立：截图路径读 AutoShowOnScreenshot，文本路径读 AutoShowOnCopy。
+            AutoShowOnScreenshot = AutoShowShot.IsChecked == true,
+            AutoShowOnCopy = AutoShowCopy.IsChecked == true,
             Language = _settings.Language,
             // 便笺字体/高度上限暂时还没有本窗的控件：必须从旧设置原样继承，
             // 否则用户每点一次「保存」都会把这些值悄悄重置成默认（设置窗 → JSON 是整份覆盖）。

@@ -133,6 +133,7 @@ public partial class App : Application
         _store = store;
         // 复制文本到别处 → 自动挂一张便笺上绳；每 400ms 轮询剪贴板序列号。
         _clipboardWatcher = new ClipboardWatcher(store);
+        WireClipboardAutoShow(_clipboardWatcher);
         _clipboardWatcher.Start();
         // 临时 PNG 只在拖出/打开截图时生成；启动清一次 24h 前的，别让缓存无限长。
         ShotDragService.CleanCache();
@@ -405,18 +406,8 @@ public partial class App : Application
             }
             else
             {
-                Log.Info($"截图完成 {shot.PixelWidth}x{shot.PixelHeight}");
-                var added = _store!.Add(shot);
-                // Add 可能当场被挤掉（钉住的图占满上限/超预算）：诚实回报，别假装挂上了。
-                if (!_store.Shots.Contains(added))
-                {
-                    Log.Error($"截图未入架：{shot.PixelWidth}x{shot.PixelHeight} 被上限/内存预算当场淘汰");
-                }
-                else
-                {
-                    // 用户得看见新图落下来。
-                    _screens?.PrimaryLine?.SlideIn();
-                }
+                // 落库 + 按设置决定弹不弹；抽成方法让这条契约能脱离覆盖层单独验证。
+                AcceptCapture(shot);
             }
         }
         catch (Exception ex)
@@ -436,6 +427,51 @@ public partial class App : Application
                 line.Show();
             }
         }
+    }
+
+    /// <summary>
+    /// 一张裁好的截图落库，并按「截图后自动弹出」开关决定要不要把条子弹出来。
+    /// 注意两个事实：① 关掉开关只是不弹条子，图照样上绳；② Add 可能当场被挤掉
+    /// （钉住的图占满上限/超预算），那时既不弹也不假装挂上了。
+    /// </summary>
+    private void AcceptCapture(System.Windows.Media.Imaging.BitmapSource shot)
+    {
+        Log.Info($"截图完成 {shot.PixelWidth}x{shot.PixelHeight}");
+        var added = _store!.Add(shot);
+        if (!_store.Shots.Contains(added))
+        {
+            Log.Error($"截图未入架：{shot.PixelWidth}x{shot.PixelHeight} 被上限/内存预算当场淘汰");
+            return;
+        }
+
+        // 用户得看见新图落下来；但「截图后自动弹出」关掉时只上图、不弹条子。
+        if (ShouldAutoShowOnScreenshot()) _screens?.PrimaryLine?.SlideIn();
+    }
+
+    /// <summary>
+    /// 截图落库后要不要自动把条子弹出来。看 <see cref="AppSettings.AutoShowOnScreenshot"/>，
+    /// 与「复制文本后」那个开关（<see cref="ShouldAutoShowOnCopy"/>）完全独立。
+    /// </summary>
+    private bool ShouldAutoShowOnScreenshot() => _settings.AutoShowOnScreenshot;
+
+    /// <summary>
+    /// 文本上绳后要不要自动把条子弹出来。看 <see cref="AppSettings.AutoShowOnCopy"/>。
+    /// 关掉只是不弹条子，文本照样上绳（ClipboardWatcher 先入队再触发 TextHung）。
+    /// </summary>
+    private bool ShouldAutoShowOnCopy() => _settings.AutoShowOnCopy;
+
+    /// <summary>
+    /// 剪贴板 watcher 的接线：一段外部文本上绳后，按当前设置决定要不要弹条子。
+    /// watcher 用 DispatcherTimer（在 UI 线程上 tick），这里仍走 InvokeAsync 兜底，
+    /// 保证将来若 watcher 换到别的线程也不会跨线程碰窗口。
+    /// </summary>
+    private void WireClipboardAutoShow(ClipboardWatcher watcher)
+    {
+        watcher.TextHung += () =>
+        {
+            if (!ShouldAutoShowOnCopy()) return;
+            Dispatcher.InvokeAsync(() => _screens?.PrimaryLine?.SlideIn());
+        };
     }
 
     /// <summary>
