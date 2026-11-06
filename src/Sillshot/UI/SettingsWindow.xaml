@@ -5,9 +5,15 @@
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
     <StackPanel Margin="20">
         <TextBlock Text="截图热键" Margin="0,0,0,4"/>
-        <TextBox x:Name="CaptureKey" Padding="6" Margin="0,0,0,14"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+            <TextBox x:Name="CaptureKey" Padding="6" Width="240"/>
+            <Button Content="嗅探" Width="64" Height="30" Margin="8,0,0,0" Click="OnSniffCapture"/>
+        </StackPanel>
         <TextBlock Text="显示/隐藏热键" Margin="0,0,0,4"/>
-        <TextBox x:Name="ToggleKey" Padding="6" Margin="0,0,0,14"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+            <TextBox x:Name="ToggleKey" Padding="6" Width="240"/>
+            <Button Content="嗅探" Width="64" Height="30" Margin="8,0,0,0" Click="OnSniffToggle"/>
+        </StackPanel>
         <TextBlock x:Name="MaxShotsLabel" Margin="0,0,0,4"/>
         <Slider x:Name="MaxShots" Minimum="5" Maximum="500"
                 TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"/>

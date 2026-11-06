@@ -120,7 +120,7 @@ public partial class App : Application
         _tray.QuitRequested += Shutdown;
         _tray.OpenSettings = () =>
         {
-            var window = new UI.SettingsWindow(_settings, _settingsPath, ApplySettings);
+            var window = new UI.SettingsWindow(_settings, _settingsPath, ApplySettings, ProbeHotkeyAvailable, SuspendHotkeys);
             window.ShowDialog();
         };
 
@@ -241,6 +241,37 @@ public partial class App : Application
         _hotkeys.Register(1, _settings.HotkeyCapture);
         _hotkeys.Register(2, _settings.HotkeyToggleLine);
         return false;
+    }
+
+    /// <summary>
+    /// 设置窗嗅探时用：这条组合现在能不能被分配（也就是有没有被**别的**程序占着）。
+    /// 解析失败直接判不可用；解析成功交给 HotkeyService 试注册（临时 id 99，成功即释放）。
+    ///
+    /// 调用前提是 <see cref="SuspendHotkeys"/> 已经把本进程的热键挂起了，
+    /// 否则用户按到自己现有的组合会被误判成「已被别人占用」。
+    /// </summary>
+    private bool ProbeHotkeyAvailable(string gesture)
+    {
+        if (_hotkeys is null) return false;
+        if (!HotkeyGesture.TryParse(gesture, out var mods, out var vk)) return false;
+        return _hotkeys.ProbeAvailable(mods, vk);
+    }
+
+    /// <summary>
+    /// 设置窗嗅探时用：挂起本进程所有全局热键，返回的委托负责原样恢复。
+    /// 挂起期间按 Ctrl+Alt+S 这类组合不会再触发截图/切换；恢复时按当前设置重新绑，
+    /// 而不是直接恢复被挂起的那一套 —— 嗅探过程不会改设置，两者等价，但重绑更省状态。
+    /// </summary>
+    private Action SuspendHotkeys()
+    {
+        if (_hotkeys is null) return () => { };
+        _hotkeys.UnregisterAll();
+        return () =>
+        {
+            if (_hotkeys is null) return;
+            if (!_hotkeys.Register(1, _settings.HotkeyCapture)) Log.Error("恢复截图热键失败");
+            if (!_hotkeys.Register(2, _settings.HotkeyToggleLine)) Log.Error("恢复切换热键失败");
+        };
     }
 
     /// <summary>队列上限 / 清理时限即时生效：直接写进 store，不重启就淘汰或扩容。</summary>

@@ -17,6 +17,13 @@ public static class HotkeySniffer
         Key.None;
 
     /// <summary>
+    /// Alt 组合在 WPF 里 <c>e.Key</c> 恒为 <see cref="Key.System"/>，真正的主键在 <c>e.SystemKey</c>。
+    /// 直接把 e.Key 交给 <see cref="TryMake"/> 会把 Ctrl+Alt+F5 嗅成 "System"
+    /// （System 的虚拟键是 0，TryMake 判无效），Alt 组合永远抓不到。
+    /// </summary>
+    public static Key MainKey(Key key, Key systemKey) => key == Key.System ? systemKey : key;
+
+    /// <summary>
     /// 组合有效则返回 "Ctrl+Alt+S" 这类文本；无效返回 null。
     /// 规则：至少一个修饰键 + 一个非修饰主键；Esc 一律视为取消。
     /// </summary>
