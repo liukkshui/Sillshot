@@ -202,6 +202,10 @@ public partial class LineWindow : Window
         };
 
         Stage.Children.Add(_rope);
+        // 绳子永远压在相框**下面**。相框的 ZIndex 用的是 ordered.Count - i，
+        // 张数一多某些相框会落到 0 甚至负数，和绳子默认的 0 同层时就可能翻到绳上面，
+        // 视觉上像"+ 一条细横线切过照片"。给绳子一个固定的最低层，彻底断掉这种可能。
+        Panel.SetZIndex(_rope, int.MinValue);
         _store.Changed += OnStoreChanged;
         ShotDragService.DragStarted += OnDragStarted;
         ShotDragService.DragEnded += OnDragEnded;
