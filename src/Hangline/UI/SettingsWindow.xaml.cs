@@ -121,6 +121,13 @@ public partial class SettingsWindow : Window
             WriteTempFiles = _settings.WriteTempFiles,
             LaunchAtLogin = LaunchAtLogin.IsChecked == true,
             Language = _settings.Language,
+            // 便笺字体/高度上限暂时还没有本窗的控件：必须从旧设置原样继承，
+            // 否则用户每点一次「保存」都会把这些值悄悄重置成默认（设置窗 → JSON 是整份覆盖）。
+            HeightLimitPercent = _settings.HeightLimitPercent,
+            NoteFontFamily = _settings.NoteFontFamily,
+            NoteFontSize = _settings.NoteFontSize,
+            NoteBold = _settings.NoteBold,
+            NoteItalic = _settings.NoteItalic,
             LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
         };
 

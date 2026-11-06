@@ -16,6 +16,9 @@ namespace Hangline.Line;
 
 public partial class LineWindow : Window
 {
+    // 与 PegLayout.LineHeight 同值，但这里是**视图层**的一份独立定义：条子滑动距离、
+    // 光标命中带的底缘都按它算。纯逻辑侧（高度百分比换算）用 PegLayout.LineHeight，
+    // 两者必须保持一致，改一处要同步另一处。这次暂不合并（合并会牵动布局预算，风险大于收益）。
     public const double LineHeight = 220;
 
     // 「离开收起」延迟（spec §7：鼠标移出条子 400ms 后自动收起）。
@@ -34,8 +37,9 @@ public partial class LineWindow : Window
     private const double RopeBandTop = 16;
     private const double RopeBandBottom = 44;
 
-    // 摆动时相框底角会甩出 sin(8°)*162 ≈ 22px；region 必须包住摆动和阴影，否则画面被切。
-    // 竖向余量：相框顶 18、底 24 已含在 PegView 高度里，这里只补阴影（blur 24 + depth 6）。
+    // 摆动时相框底角会甩出 sin(30°)*相框高；相框高上限随设置变（默认 88），
+    // 不能再按旧的 162 估余量——region/命中带留白按 PegView.AnimationBounds 现算，
+    // 这里的竖向余量只剩阴影（blur 24 + depth 6），相框顶 18、底 24 已含在 PegView 高度里。
 
     // 右边的两个“工具”也必须进 region，否则鼠标根本看不见它们。
     // 撤销钉在绳子带里（16..42），拖出时才让垃圾桶（4..50）顶掉它，二者不共存。
@@ -126,10 +130,17 @@ public partial class LineWindow : Window
     /// <summary>绳子/夹子配色模式：auto / light / dark / grey（见 AppSettings.LineColorMode）。</summary>
     public string LineColorMode { get; init; } = LineColorModeValue.Auto;
 
-    public LineWindow(ScreenGeometry geometry, ShotStore store)
+    /// <summary>
+    /// 相框/便笺的渲染选项（高度上限、便笺字体字号等），由 ScreenManager 从设置构造后传入。
+    /// 每条线的所有相框共用一份快照；改设置要靠重建窗口生效（构造函数里已按它算好尺寸）。
+    /// </summary>
+    private readonly PegOptions _options;
+
+    public LineWindow(ScreenGeometry geometry, ShotStore store, PegOptions? options = null)
     {
         InitializeComponent();
         _store = store;
+        _options = options ?? PegOptions.Default;
         Geometry = geometry;
         _viewport = new Hangline.Core.ViewportPage(VisibleCount);
         _shelf = new ShelfScroll(this);
@@ -334,7 +345,7 @@ public partial class LineWindow : Window
             var shot = window[i];
             if (!_pegById.TryGetValue(shot.Id, out var peg))
             {
-                peg = new PegView(shot, _store, AllowTempFiles)
+                peg = new PegView(shot, _store, AllowTempFiles, _options)
                 {
                     Tone = _tone
                 };

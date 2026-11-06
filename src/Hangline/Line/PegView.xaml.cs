@@ -16,20 +16,34 @@ using Microsoft.Win32;
 namespace Hangline.Line;
 
 /// <summary>
-/// 挂在绳子上的一个相框。尺寸按图片比例缩进 200x162 的框里，不拉伸；
+/// 挂在绳子上的一个相框。尺寸按图片比例缩进「200 宽 × 实例最大高度」的框里，不拉伸、不裁切；
 /// 顶部夹子（Clip）的中心就是绳子锚点，摆动绕它旋转。
 /// 手势：单击复制、拖动拖出、双击打开、右键/长按菜单。
 /// </summary>
 public partial class PegView : UserControl
 {
-    // 相框 + 绳子 + 阴影全部要塞进 LineHeight 220：18(顶) + 162(相框) + 24(底) = 204，再加 Canvas.Top 14。
+    // 高度预算：18(顶) + MaxFrameHeight(相框) + 24(底)，Canvas.Top 再加 RopeVisual.AnchorY 的余量。
+    // 相框高度上限现在是**实例值**（PegOptions.MaxFrameHeight，默认 40% → 88）：
+    // 默认 18 + 88 + 24 = 130，比 LineHeight 220 宽松，悬垂/下拽都有余量。
+    // 这里的式子与构造函数里的 Height 赋值必须一致——写死一个常数会让框变矮了、PegView 还按旧高度排，
+    // 夹子与相框脱开、绳子穿不到框上。
     public const double MaxFrameWidth = 200;
-    public const double MaxFrameHeight = 162;
     public const double FrameTop = 18;
     public const double ClipTop = 5;
     public const double ClipHeight = 22;
     public const double ShadowSide = 12;
     public const double ShadowBottom = 24;
+
+    /// <summary>便笺（文本卡片）尺寸（DIP）：比原来的 200×162 小一圈，够放两行预览。</summary>
+    public const double NoteWidth = 160;
+    public const double NoteHeight = 120;
+
+    /// <summary>
+    /// 单实例相框高度的理论上限（DIP）：条子总高扣除顶部夹子区与底部阴影。
+    /// 设置里高度百分比极端（接近 100%）时相框会长出条子总高，被窗口裁掉，
+    /// 所以构造时把 <see cref="PegOptions.MaxFrameHeight"/> 夹到这里（默认 40% 远低于它）。
+    /// </summary>
+    public const double MaxFrameHeightBudget = PegLayout.LineHeight - FrameTop - ShadowBottom;   // 178
 
     private const int LongPressMilliseconds = 550;
 
@@ -89,6 +103,7 @@ public partial class PegView : UserControl
     private readonly Guid _shotId;
     private readonly DispatcherTimer _longPress;
     private readonly bool _allowTempFiles;
+    private readonly PegOptions _options;
 
     private Point _pressPoint;
     private bool _pressed;
@@ -201,13 +216,15 @@ public partial class PegView : UserControl
         set => Tone = value ? LineTone.Light : LineTone.Dark;
     }
 
-    public PegView(Shot shot, ShotStore store, bool allowTempFiles)
+    public PegView(Shot shot, ShotStore store, bool allowTempFiles, PegOptions? options = null)
     {
         InitializeComponent();
         Shot = shot;
         _shotId = shot.Id;
         _store = store;
         _allowTempFiles = allowTempFiles;
+        // 不传就按默认（88 高上限 + 11 号微软雅黑），保持旧调用点的行为语义。
+        _options = options ?? PegOptions.Default;
 
         _longPress = new DispatcherTimer(DispatcherPriority.Input)
         {
@@ -220,11 +237,21 @@ public partial class PegView : UserControl
         {
             Frame.Visibility = Visibility.Collapsed;
             NoteFrame.Visibility = Visibility.Visible;
-            NoteFrame.Width = 200;
-            NoteFrame.Height = 162;
+
+            // 便笺尺寸与字体全部来自设置：字号 11 比旧的 12 小一档，配上 160×120 的卡片，
+            // 两行预览还能看清，又不会在屏顶占掉一大块。
+            NoteFrame.Width = NoteWidth;
+            NoteFrame.Height = NoteHeight;
             NoteText.Text = shot.Text ?? string.Empty;
-            Width = 200;
-            Height = 204;
+            NoteText.FontFamily = new System.Windows.Media.FontFamily(_options.FontFamily);
+            NoteText.FontSize = _options.FontSize;
+            NoteText.FontWeight = _options.Bold ? FontWeights.Bold : FontWeights.Normal;
+            NoteText.FontStyle = _options.Italic ? FontStyles.Italic : FontStyles.Normal;
+            // 文字区最大高度 = 便笺高 - 顶部胶带 16 - 上下留白，超出就省略号截断（便笺不滚动）。
+            NoteText.MaxHeight = NoteHeight - 16 - 8;
+            Width = NoteWidth;
+            // 与图片相框同一套高度预算：顶 18 + 便笺 120 + 底 24 = 162。
+            Height = FrameTop + NoteHeight + ShadowBottom;
 
             // 夹子/便笺配色与图片相框同一套逻辑（明暗/灰设置一致）。
             RefreshPinned();
@@ -242,6 +269,8 @@ public partial class PegView : UserControl
         Frame.Width = frameWidth;
         Frame.Height = frameHeight;
         Width = frameWidth + ShadowSide * 2;
+        // 高度预算随实例上限走：顶 18 + 实际相框高 + 底 24。相框比上限矮时 PegView 也一起矮，
+        // 夹子/绳子锚点位置才跟得上（FrameTop 不变，所以夹子永远贴着相框顶）。
         Height = FrameTop + frameHeight + ShadowBottom;
 
         // 图片的圆角裁剪矩形必须按实际尺寸设。XAML 里 RectangleGeometry 的 Rect 默认 0×0，
@@ -675,13 +704,24 @@ public partial class PegView : UserControl
 
     // ---------------- 动画/尺寸 ----------------
 
-    /// <summary>按比例缩进最大相框；小图保持原尺寸（scale 上限 1），绝不放大或拉伸。</summary>
-    private static (double Width, double Height) Fit(int pixelWidth, int pixelHeight)
+    /// <summary>
+    /// 按比例缩进「最大宽度 × 实例最大高度」的框；小图保持原尺寸（scale 上限 1），绝不放大、
+    /// 也不裁切（长宽比不变，整张图都在）。最大高度来自设置里的高度百分比。
+    /// </summary>
+    private (double Width, double Height) Fit(int pixelWidth, int pixelHeight)
     {
-        if (pixelWidth <= 0 || pixelHeight <= 0) return (MaxFrameWidth, MaxFrameHeight);
-        var scale = Math.Min(1.0, Math.Min(MaxFrameWidth / pixelWidth, MaxFrameHeight / pixelHeight));
+        var maxHeight = EffectiveMaxFrameHeight;
+        if (pixelWidth <= 0 || pixelHeight <= 0) return (MaxFrameWidth, maxHeight);
+        var scale = Math.Min(1.0, Math.Min(MaxFrameWidth / pixelWidth, maxHeight / pixelHeight));
         return (Math.Max(1, pixelWidth * scale), Math.Max(1, pixelHeight * scale));
     }
+
+    /// <summary>
+    /// 实到手的相框高度上限：设置里的值，再夹进条子高度预算（顶 18 + 底 24 之外的部分）。
+    /// 百分比填到 90/100 时相框会长出条子总高、被窗口裁掉，这里兜底而不是让 UI 去截。
+    /// </summary>
+    private double EffectiveMaxFrameHeight =>
+        Math.Clamp(_options.MaxFrameHeight, ShadowBottom + 1, MaxFrameHeightBudget);
 
     /// <summary>
     /// 新截图落下：像真衣服挂在绳上那样，来回晃几下再停。

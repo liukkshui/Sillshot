@@ -23,6 +23,7 @@ public sealed class ScreenManager : IDisposable
 
     private readonly ShotStore _store;
     private readonly bool _allowTempFiles;
+    private PegOptions _pegOptions;
     private string _lineColorMode;
     private int _visibleCount = 5;
     private readonly Dispatcher _dispatcher;
@@ -37,10 +38,11 @@ public sealed class ScreenManager : IDisposable
     private bool _hasTopology;
     private string _topology = "";
 
-    public ScreenManager(ShotStore store, bool allowTempFiles = true, string lineColorMode = LineColorModeValue.Auto, int visibleCount = 5)
+    public ScreenManager(ShotStore store, bool allowTempFiles = true, string lineColorMode = LineColorModeValue.Auto, int visibleCount = 5, PegOptions? pegOptions = null)
     {
         _store = store;
         _allowTempFiles = allowTempFiles;
+        _pegOptions = pegOptions ?? PegOptions.Default;
         _lineColorMode = LineColorModeValue.Normalize(lineColorMode);
         _visibleCount = Math.Clamp(visibleCount, 1, 20);
         _dispatcher = Dispatcher.CurrentDispatcher;
@@ -71,6 +73,12 @@ public sealed class ScreenManager : IDisposable
 
     /// <summary>改配色模式：下一次重建时生效（配色的窗口属性是 init-only）。</summary>
     public void SetLineColorMode(string mode) => _lineColorMode = LineColorModeValue.Normalize(mode);
+
+    /// <summary>
+    /// 改相框高度上限 / 便笺字体字号：这些值在 PegView 构造时算进尺寸，只能重建窗口才生效。
+    /// 调用方负责随后 Rebuild(force: true)（拓扑没变也要重建，所以必须 force）。
+    /// </summary>
+    public void SetPegOptions(PegOptions options) => _pegOptions = options;
 
     /// <summary>改「每屏显示数」：即时推进每一条线（当前线就重排，后续重建沿用新值）。</summary>
     public void SetVisibleCount(int count)
@@ -204,7 +212,7 @@ public sealed class ScreenManager : IDisposable
                 var geometry = MonitorGeometry.For(screen);
                 // 每屏一条线 + 一个顶边热区，两者同生同灭。
                 // （不再有独立底板窗：条子直接浮在桌面上，背景保持完全透明。）
-                var line = new LineWindow(geometry, _store)
+                var line = new LineWindow(geometry, _store, _pegOptions)
                 {
                     DeviceName = screen.DeviceName,
                     IsPrimary = string.Equals(screen.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase),
