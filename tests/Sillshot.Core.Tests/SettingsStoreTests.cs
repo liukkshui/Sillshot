@@ -24,7 +24,7 @@ public class SettingsStoreTests
     public void ReturnsDefaultsWhenMissing()
     {
         var s = SettingsStore.Load(Path.Combine(Path.GetTempPath(), $"nope-{Guid.NewGuid():N}.json"));
-        Assert.Equal(20, s.MaxShots);
+        Assert.Equal(100, s.MaxShots);
         Assert.Equal("Ctrl+Alt+S", s.HotkeyCapture);
         Assert.True(s.WriteTempFiles);
     }
@@ -37,7 +37,7 @@ public class SettingsStoreTests
         var s = new AppSettings();
         Assert.Equal("Ctrl+Alt+S", s.HotkeyCapture);
         Assert.Equal("Ctrl+Alt+T", s.HotkeyToggleLine);
-        Assert.Equal(20, s.MaxShots);
+        Assert.Equal(100, s.MaxShots);
         Assert.Equal(30, s.TtlMinutes);
         Assert.True(s.WriteTempFiles);
         Assert.False(s.LaunchAtLogin);
@@ -81,7 +81,7 @@ public class SettingsStoreTests
         {
             File.WriteAllText(path, "{{{ not json at all !!!");
             var s = SettingsStore.Load(path);
-            Assert.Equal(20, s.MaxShots);
+            Assert.Equal(100, s.MaxShots);
             Assert.Equal("Ctrl+Alt+S", s.HotkeyCapture);
         }
         finally { File.Delete(path); }

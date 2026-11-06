@@ -22,6 +22,7 @@ public partial class App : Application
     private ScreenManager? _screens;
     private FullScreenWatcher? _fullScreen;
     private SessionWatcher? _session;
+    private System.Timers.Timer? _clearTimer;
     private bool _capturing;
     private bool _debugRebuild;
     private bool _debugFullScreen;
@@ -112,6 +113,7 @@ public partial class App : Application
         _store = store;
         // 临时 PNG 只在拖出/打开截图时生成；启动清一次 24h 前的，别让缓存无限长。
         ShotDragService.CleanCache();
+        StartClearTimer();
 
         // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
         var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode);
@@ -179,6 +181,8 @@ public partial class App : Application
         {
             ApplyRuntimeConfig(next);
             _settings = next;
+            // 清除间隔可能变了：按新值重启计时器（StartClearTimer 对 0=禁用会直接移除）。
+            StartClearTimer();
             // 菜单快捷键提示随设置变（下次弹出时生效）。
             if (_tray is not null)
             {
@@ -208,6 +212,26 @@ public partial class App : Application
             _screens?.SetLineColorMode(next.LineColorMode);
             _screens?.Rebuild(force: true);
         }
+    }
+
+    /// <summary>
+    /// 按 ClearHours 定时整条绳子（含钉住）全清。0=禁用；设了不等 0 就每秒重启。
+    /// 用系统 Timer（后台线程）避免 UI 线程耗费；Elapsed 回 UI 线程上做 RemoveAll。
+    /// </summary>
+    private void StartClearTimer()
+    {
+        _clearTimer?.Dispose();
+        _clearTimer = null;
+        if (_settings.ClearHours <= 0) return;
+
+        var hours = Math.Max(1, _settings.ClearHours);
+        _clearTimer = new System.Timers.Timer(TimeSpan.FromHours(hours).TotalMilliseconds)
+        {
+            AutoReset = true,
+        };
+        _clearTimer.Elapsed += (_, _) =>
+            Dispatcher.Invoke(() => { _store?.RemoveAll(); Log.Info("定时：清空晾衣绳"); });
+        _clearTimer.Start();
     }
 
     /// <summary>热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。</summary>
@@ -303,6 +327,13 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 停掉定时清除，避免退出途中再次触发。
+        _clearTimer?.Dispose();
+        _clearTimer = null;
+
+        // 关机/退出时整条绳子（含钉住）全清：隐私——离开即不留下任何截图。
+        _store?.RemoveAll();
+
         // 先退订静态事件（SystemEvents.SessionSwitch 持有强引用）：不解绑进程退出后仍被吊住。
         if (_session is not null)
         {
