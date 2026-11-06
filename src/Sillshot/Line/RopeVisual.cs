@@ -109,28 +109,82 @@ public sealed class RopeVisual : FrameworkElement
         var geo = new StreamGeometry();
         using var ctx = geo.Open();
 
-        // 左右端（比中心略高，像被拉直）。最大下垂给绳带高度做参考。
-        const double endY = EdgeY;
-        ctx.BeginFigure(new Point(0, endY), false, false);
-        if (_pegs.Length == 0)
-        {
-            ctx.QuadraticBezierTo(new Point(w / 2, EdgeY + Sag * 2), new Point(w, endY), true, false);
-        }
-        else
-        {
-            var prev = new Point(0, endY);
-            foreach (var peg in _pegs)
-            {
-                // 段间中点：把两端点取平均，绳子跟着夹子一起下沉。
-                var midY = (prev.Y + peg.Y) / 2 + (peg.Y >= endY ? Sag : 0);
-                ctx.QuadraticBezierTo(new Point((prev.X + peg.X) / 2, midY), peg, true, false);
-                prev = peg;
-            }
-            var lastMidY = (prev.Y + endY) / 2 + (prev.Y >= endY ? Sag : 0);
-            ctx.QuadraticBezierTo(new Point((prev.X + w) / 2, lastMidY), new Point(w, endY), true, false);
-        }
+        // 绳子用"逐点采样 + 折线"画，而不是每段一个二次贝塞尔。
+        // 之前每段单独算控制点（midY 加了 Sag），段与段的切线在挂点处不连续，
+        // 看起来就是一段一段的折线，不平滑——这就是"架子与绳子线条不流畅"的来源。
+        // 现在把整条绳按一个统一的曲线函数在 x 上密集采样（每 6px 一个点），
+        // 挂载点处的 y 用 Catmull-Rom 平滑过渡，切线连续，视觉上是一条顺滑的绳。
+        var points = SampleRope(w);
+        if (points.Count < 2) return geo;
+
+        ctx.BeginFigure(points[0], false, false);
+        for (var i = 1; i < points.Count; i++) ctx.LineTo(points[i], true, false);
 
         return geo;
+    }
+
+    /// <summary>
+    /// 按统一曲线采样整条绳：
+    /// 1) 基线与端点固定（两端 EdgeY）；
+    /// 2) 每个挂载点给出它的目标 y（含悬垂下沉）；
+    /// 3) 用 Catmull-Rom 样条穿过这些点，得到切线连续的光滑曲线；
+    /// 4) 以 6px 间隔采样成折线（点足够密，肉眼看不出折角，但比逐段贝塞尔便宜）。
+    /// </summary>
+    private List<Point> SampleRope(double w)
+    {
+        // 控制点：两端 + 所有挂载点，按 x 排序。
+        var keys = new List<Point>(_pegs.Length + 2) { new Point(0, EdgeY) };
+        keys.AddRange(_pegs.OrderBy(p => p.X));
+        keys.Add(new Point(w, EdgeY));
+
+        // Catmull-Rom 需要首尾各补一个虚拟点（线性外推即可）。
+        var extended = new List<Point>(keys.Count + 2)
+        {
+            new(keys[0].X - (keys[1].X - keys[0].X), 2 * keys[0].Y - keys[1].Y)
+        };
+        extended.AddRange(keys);
+        extended.Add(new Point(
+            keys[^1].X + (keys[^1].X - keys[^2].X),
+            2 * keys[^1].Y - keys[^2].Y));
+
+        const double sampleStep = 6;
+        var result = new List<Point>((int)(w / sampleStep) + 4);
+
+        for (var seg = 0; seg + 3 < extended.Count; seg++)
+        {
+            var p0 = extended[seg];
+            var p1 = extended[seg + 1];
+            var p2 = extended[seg + 2];
+            var p3 = extended[seg + 3];
+
+            // 这一段在 p1..p2 之间；按 x 跨度决定采样数。
+            var span = Math.Max(1, (int)Math.Ceiling((p2.X - p1.X) / sampleStep));
+            for (var s = 0; s < span; s++)
+            {
+                var t = s / (double)span;
+                result.Add(CatmullRom(p0, p1, p2, p3, t));
+            }
+        }
+
+        result.Add(extended[^2]);   // 收尾到右端点
+        return result;
+    }
+
+    /// <summary>标准 Catmull-Rom 样条公式（张力 0.5）。</summary>
+    private static Point CatmullRom(Point p0, Point p1, Point p2, Point p3, double t)
+    {
+        var t2 = t * t;
+        var t3 = t2 * t;
+
+        var x = 0.5 * ((2 * p1.X) + (-p0.X + p2.X) * t
+            + (2 * p0.X - 5 * p1.X + 4 * p2.X - p3.X) * t2
+            + (-p0.X + 3 * p1.X - 3 * p2.X + p3.X) * t3);
+
+        var y = 0.5 * ((2 * p1.Y) + (-p0.Y + p2.Y) * t
+            + (2 * p0.Y - 5 * p1.Y + 4 * p2.Y - p3.Y) * t2
+            + (-p0.Y + 3 * p1.Y - 3 * p2.Y + p3.Y) * t3);
+
+        return new Point(x, y);
     }
 
     private static Pen CreatePen(Color color, double thickness)
