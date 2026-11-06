@@ -52,4 +52,31 @@ public static class ClipboardService
 
         return false;
     }
+
+    public static bool TrySetText(string text, out string? error)
+    {
+        error = null;
+        for (var attempt = 1; attempt <= Attempts; attempt++)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch (ExternalException ex)
+            {
+                // COMException 是 ExternalException 的子类；剪贴板被占用时等一会儿再抢。
+                error = $"第 {attempt}/{Attempts} 次失败 0x{ex.HResult:X8}: {ex.Message}";
+                if (attempt < Attempts) Thread.Sleep(RetryDelay);
+            }
+            catch (Exception ex)
+            {
+                // 非“被占用”类错误（线程模型/参数等）重试也不会好，直接如实返回。
+                error = $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}";
+                return false;
+            }
+        }
+
+        return false;
+    }
 }
