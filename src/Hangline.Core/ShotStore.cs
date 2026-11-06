@@ -56,7 +56,7 @@ public sealed class ShotStore
         }
     }
 
-    public ShotStore(int maxShots, TimeSpan ttl, long memoryBudgetBytes, IClock clock)
+    public ShotStore(int maxShots = 100, TimeSpan ttl = default, long memoryBudgetBytes = long.MaxValue, IClock clock = null!)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxShots, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(ttl, TimeSpan.Zero);
@@ -85,6 +85,31 @@ public sealed class ShotStore
         // 新截图可能被预算/上限当场淘汰；只有集合真的变了才通知观察者。
         if (!_shots.SequenceEqual(before)) Raise();
         return shot;
+    }
+
+    /// <summary>
+    /// 入队一条文本卡片（Kind=Text，Image 为 null）。与 Add 共享同一队列、上限与内存预算；
+    /// 文本条目不占像素预算（ApproxBytes=0），仍受 MaxShots 上限约束。
+    /// </summary>
+    public Shot AddText(string text)
+    {
+        var shot = new Shot { Kind = ShotKind.Text, Text = text, CreatedAt = _clock.Now, Seq = ++_seq, Image = null! };
+        _shots.Add(shot);
+        Trim();
+        Raise();
+        return shot;
+    }
+
+    /// <summary>
+    /// 清空全部条目（含钉住）与撤销栈。用于「关机清空」/「每 12 小时全清」。空时空操作不通知。
+    /// </summary>
+    public void RemoveAll()
+    {
+        if (_shots.Count == 0 && _undo.Count == 0) return;
+        _shots.Clear();
+        _undo.Clear();
+        _bytes = 0;
+        Raise();
     }
 
     public bool Remove(Guid id)
