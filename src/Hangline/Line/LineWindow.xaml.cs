@@ -61,11 +61,17 @@ public partial class LineWindow : Window
     private readonly Spring _scrollSlide = new(0) { Damping = 14, Stiffness = 150 };
     private long _scrollSlideStart;
 
-    /// <summary>整排相框的过渡位移量（DIP）：越大越"跳"，越小越"滑"。</summary>
-    private const double ScrollSlideDistance = 46;
+    /// <summary>
+    /// 整排相框的过渡位移量（DIP）：越大越"跳"，越小越"滑"。
+    /// v3.0 从 46 收到 44：滚一格只挪不到半个相框宽，滚轮切图更跟手。
+    /// </summary>
+    private const double ScrollSlideDistance = 44;
 
-    /// <summary>新进视口的相框的入场偏移（DIP）：从一侧轻滑进来，避免凭空闪现。</summary>
-    private const double ScrollEnterDistance = 28;
+    /// <summary>
+    /// 新进视口的相框的入场偏移（DIP）：从一侧轻滑进来，避免凭空闪现。
+    /// v3.0 从 28 收到 24：入场滑动更短促，快速连续滚动时不会糊成一片。
+    /// </summary>
+    private const double ScrollEnterDistance = 24;
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
     private readonly ShelfScroll _shelf;

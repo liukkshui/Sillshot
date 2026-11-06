@@ -25,6 +25,10 @@ public partial class SettingsWindow : Window
         "始终用近黑绳，适合浅色壁纸。",
     };
 
+    /// <summary>高度上限滑块的合法区间。上限 70 是实测出来的：再往上相框会压到绳带。</summary>
+    private const int HeightLimitMin = 20;
+    private const int HeightLimitMax = 70;
+
     private readonly AppSettings _settings;
     private readonly string _path;
     private readonly Func<AppSettings, bool> _applyHotkeys;
@@ -48,8 +52,17 @@ public partial class SettingsWindow : Window
         _applyHotkeys = applyHotkeys;
         _probeAvailable = probeAvailable;
         _suspendHotkeys = suspendHotkeys;
+
+        // ---- 热键 ----
         CaptureKey.Text = settings.HotkeyCapture;
         ToggleKey.Text = settings.HotkeyToggleLine;
+
+        // ---- 启动 / 行为 ----
+        LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
+        AutoShowShot.IsChecked = settings.AutoShowOnScreenshot;
+        AutoShowCopy.IsChecked = settings.AutoShowOnCopy;
+
+        // ---- 队列 ----
         MaxShots.Value = settings.MaxShots;
         VisibleCount.Value = settings.VisibleCount;
         ClearHours.Text = settings.ClearHours.ToString();
@@ -61,12 +74,22 @@ public partial class SettingsWindow : Window
             VisibleCountLabel.Text = $"绳上同时显示：{(int)VisibleCount.Value} 张";
         VisibleCountLabel.Text = $"绳上同时显示：{settings.VisibleCount} 张";
 
+        // ---- 便笺字体/字号/加粗/倾斜 ----
+        FillNoteFonts(settings.NoteFontFamily);
+        // Slider 自己会把越界的初值夹回范围内，与 PegLayout.NoteFontSize 的 9~16 一致。
+        NoteFontSize.Value = settings.NoteFontSize;
+        NoteFontSize.ValueChanged += (_, _) => UpdateNoteFontSizeLabel();
+        UpdateNoteFontSizeLabel();
+        NoteBoldBox.IsChecked = settings.NoteBold;
+        NoteItalicBox.IsChecked = settings.NoteItalic;
+
+        // ---- 外观 ----
         LineColor.SelectedIndex = IndexOf(settings.LineColorMode);
         UpdateLineColorHint();
         LineColor.SelectionChanged += (_, _) => UpdateLineColorHint();
-        LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
-        AutoShowShot.IsChecked = settings.AutoShowOnScreenshot;
-        AutoShowCopy.IsChecked = settings.AutoShowOnCopy;
+        HeightLimit.Value = Math.Clamp(settings.HeightLimitPercent, HeightLimitMin, HeightLimitMax);
+        HeightLimit.ValueChanged += (_, _) => UpdateHeightLimitLabel();
+        UpdateHeightLimitLabel();
     }
 
     private static int IndexOf(string mode)
@@ -74,6 +97,46 @@ public partial class SettingsWindow : Window
         var normalized = LineColorModeValue.Normalize(mode);
         var index = Array.IndexOf(Modes, normalized);
         return index >= 0 ? index : 0;
+    }
+
+    /// <summary>
+    /// 便笺字体下拉：内容是本机已装字体族。设置里写的字体若本机已卸载，
+    /// 仍然把它插到列表首位并选中——用户不主动改就别在保存时悄悄换掉他的配置；
+    /// 真正渲染时 PegOptions 会按已装列表回退到微软雅黑。
+    /// </summary>
+    private void FillNoteFonts(string preferred)
+    {
+        var installed = FontCatalog.Installed().ToList();
+        if (!string.IsNullOrWhiteSpace(preferred) &&
+            !installed.Any(name => string.Equals(name, preferred, StringComparison.OrdinalIgnoreCase)))
+        {
+            installed.Insert(0, preferred);
+        }
+
+        NoteFont.ItemsSource = installed;
+        var match = installed.FirstOrDefault(name =>
+            string.Equals(name, preferred, StringComparison.OrdinalIgnoreCase));
+        NoteFont.SelectedItem = match ?? installed.FirstOrDefault();
+    }
+
+    private void UpdateNoteFontSizeLabel()
+    {
+        var size = (int)NoteFontSize.Value;
+        NoteFontSizeLabel.Text = $"便笺字号：{size}（9~16，越大字越多但越挤）";
+    }
+
+    /// <summary>滑块标签：同时给出百分比和换算后的 DIP，用户不用自己算。</summary>
+    private void UpdateHeightLimitLabel()
+    {
+        var percent = (int)HeightLimit.Value;
+        // 换算规则只在 PegLayout 定义一份，标签必须用它，否则标签和实际尺寸会漂移。
+        HeightLimitLabel.Text = $"图片最大高度：{percent}%（≈{PegLayout.MaxFrameHeight(percent):0} DIP）";
+    }
+
+    private void UpdateLineColorHint()
+    {
+        var index = Math.Clamp(LineColor.SelectedIndex, 0, Hints.Length - 1);
+        LineColorHint.Text = Hints[index];
     }
 
     private void OnSniffCapture(object sender, RoutedEventArgs e) => SniffInto(CaptureKey);
@@ -104,49 +167,50 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void UpdateLineColorHint()
+    /// <summary>把本窗控件读成一套新设置。字段顺序与 AppSettings 一致，免得漏项。</summary>
+    private AppSettings BuildNext() => new()
     {
-        var index = Math.Clamp(LineColor.SelectedIndex, 0, Hints.Length - 1);
-        LineColorHint.Text = Hints[index];
-    }
+        HotkeyCapture = CaptureKey.Text.Trim(),
+        HotkeyToggleLine = ToggleKey.Text.Trim(),
+        MaxShots = (int)MaxShots.Value,
+        VisibleCount = (int)VisibleCount.Value,
+        ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,
+        TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
+        WriteTempFiles = _settings.WriteTempFiles,
+        LaunchAtLogin = LaunchAtLogin.IsChecked == true,
+        // 两个「自动弹出条子」开关各自独立：截图路径读 AutoShowOnScreenshot，文本路径读 AutoShowOnCopy。
+        AutoShowOnScreenshot = AutoShowShot.IsChecked == true,
+        AutoShowOnCopy = AutoShowCopy.IsChecked == true,
+        Language = _settings.Language,
+        // 便笺样式与高度上限现在是本窗的控件，必须从控件读：继续继承旧值会让这些设置项形同虚设。
+        HeightLimitPercent = Math.Clamp((int)HeightLimit.Value, HeightLimitMin, HeightLimitMax),
+        NoteFontFamily = (NoteFont.SelectedItem as string) ?? _settings.NoteFontFamily,
+        NoteFontSize = PegLayout.NoteFontSize((int)NoteFontSize.Value),
+        NoteBold = NoteBoldBox.IsChecked == true,
+        NoteItalic = NoteItalicBox.IsChecked == true,
+        LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
+    };
 
     private void OnSave(object sender, RoutedEventArgs e)
     {
-        var next = new AppSettings
-        {
-            HotkeyCapture = CaptureKey.Text.Trim(),
-            HotkeyToggleLine = ToggleKey.Text.Trim(),
-            MaxShots = (int)MaxShots.Value,
-            VisibleCount = (int)VisibleCount.Value,
-            ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,
-            TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
-            WriteTempFiles = _settings.WriteTempFiles,
-            LaunchAtLogin = LaunchAtLogin.IsChecked == true,
-            // 两个「自动弹出条子」开关各自独立：截图路径读 AutoShowOnScreenshot，文本路径读 AutoShowOnCopy。
-            AutoShowOnScreenshot = AutoShowShot.IsChecked == true,
-            AutoShowOnCopy = AutoShowCopy.IsChecked == true,
-            Language = _settings.Language,
-            // 便笺字体/高度上限暂时还没有本窗的控件：必须从旧设置原样继承，
-            // 否则用户每点一次「保存」都会把这些值悄悄重置成默认（设置窗 → JSON 是整份覆盖）。
-            HeightLimitPercent = _settings.HeightLimitPercent,
-            NoteFontFamily = _settings.NoteFontFamily,
-            NoteFontSize = _settings.NoteFontSize,
-            NoteBold = _settings.NoteBold,
-            NoteItalic = _settings.NoteItalic,
-            LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
-        };
+        var next = BuildNext();
 
+        // 四个失败分支共用一套回滚：热键、注册表都是**已经改过**的外部副作用，
+        // 任何一个环节失败都得原样退回旧值，否则会出现「设置说 A、系统里是 B」的半截状态。
+        // 校验失败分支之前没有任何副作用，Rollback 对它也是幂等的（重绑旧热键 = 没变），
+        // 所以统一走这里，不必每个分支自己拼一套 —— 将来加新分支也不容易漏。
         if (!HotkeyGesture.TryParse(next.HotkeyCapture, out _, out _) ||
             !HotkeyGesture.TryParse(next.HotkeyToggleLine, out _, out _))
         {
-            MessageBox.Show("热键格式不对，例如 Ctrl+Alt+S。", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Warn("热键格式不对，例如 Ctrl+Alt+S。");
+            Rollback();
             return;
         }
 
         if (!_applyHotkeys(next))
         {
-            MessageBox.Show("热键被其他程序占用了，换一个试试。", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
-            _applyHotkeys(_settings);   // 回滚到旧热键
+            Warn("热键被其他程序占用了，换一个试试。");
+            Rollback();
             return;
         }
 
@@ -156,10 +220,8 @@ public partial class SettingsWindow : Window
             AutoStart.IsEnabled() != next.LaunchAtLogin)
         {
             Log.Error($"开机自启设置未生效（enabled={next.LaunchAtLogin}）");
-            MessageBox.Show("没能写入开机自启项，设置未保存。", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
-            _applyHotkeys(_settings);                      // 回滚热键
-            AutoStart.SetEnabled(_settings.LaunchAtLogin); // 注册表也回到旧状态
-            LaunchAtLogin.IsChecked = _settings.LaunchAtLogin;
+            Warn("没能写入开机自启项，设置未保存。");
+            Rollback();
             return;
         }
 
@@ -167,4 +229,26 @@ public partial class SettingsWindow : Window
         DialogResult = true;
         Close();
     }
+
+    /// <summary>
+    /// 整次保存失败：把已经产生的副作用（热键、注册表、界面勾选）全部退回旧设置。
+    /// 只做"退回"，不弹提示（提示由调用方按具体原因给）。
+    /// </summary>
+    private void Rollback()
+    {
+        // 热键是进程内状态，重绑旧组合不会失败；真失败也只记日志，不能再往用户脸上弹窗。
+        _applyHotkeys(_settings);
+
+        // 注册表只在真的不一致时才写：SetEnabled 本身也可能失败，
+        // 已经在正确状态上再写一遍纯属多余的失败面。
+        if (AutoStart.IsEnabled() != _settings.LaunchAtLogin &&
+            !AutoStart.SetEnabled(_settings.LaunchAtLogin))
+        {
+            Log.Error($"回滚开机自启失败（enabled={_settings.LaunchAtLogin}）");
+        }
+        LaunchAtLogin.IsChecked = _settings.LaunchAtLogin;
+    }
+
+    private static void Warn(string message) =>
+        MessageBox.Show(message, "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
 }

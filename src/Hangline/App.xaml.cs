@@ -10,6 +10,7 @@ using Hangline.Line;
 using Hangline.Screens;
 using Hangline.Services;
 using Hangline.Tray;
+using Hangline.UI;
 
 namespace Hangline;
 
@@ -283,25 +284,7 @@ public partial class App : Application
     /// 否则设置里填了个不存在的字体名会渲染成方框。
     /// </summary>
     private static PegOptions BuildPegOptions(AppSettings settings) =>
-        PegOptions.FromSettings(settings, InstalledFontFamilies());
-
-    /// <summary>本机已装字体族名（WPF 的 Fonts.SystemFontFamilies，只在构造选项时取一次）。</summary>
-    private static List<string> InstalledFontFamilies()
-    {
-        try
-        {
-            return System.Windows.Media.Fonts.SystemFontFamilies
-                .Select(f => f.Source)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .ToList();
-        }
-        catch (Exception ex)
-        {
-            // 取不到字体列表不该让程序起不来：交给 PegOptions 按首选值直用。
-            Log.Error("枚举系统字体失败，便笺字体回退到默认", ex);
-            return new List<string>();
-        }
-    }
+        PegOptions.FromSettings(settings, FontCatalog.Installed());
 
     /// <summary>队列上限 / 清理时限即时生效：直接写进 store，不重启就淘汰或扩容。</summary>
     private void ApplyRuntimeConfig(AppSettings next)
@@ -312,11 +295,9 @@ public partial class App : Application
         if (_store.Ttl != ttl) _store.Ttl = ttl;
 
         // 配色模式是 LineWindow 的 init-only 属性，改不了只能重建；只在真的变了才折腾。
-        if (LineColorModeValue.Normalize(_settings.LineColorMode) != LineColorModeValue.Normalize(next.LineColorMode))
-        {
-            _screens?.SetLineColorMode(next.LineColorMode);
-            _screens?.Rebuild(force: true);
-        }
+        var colorChanged =
+            LineColorModeValue.Normalize(_settings.LineColorMode) != LineColorModeValue.Normalize(next.LineColorMode);
+        if (colorChanged) _screens?.SetLineColorMode(next.LineColorMode);
 
         // 「每屏显示数」即时生效，不重建：直接把新窗口推进到每条线。
         if (_settings.VisibleCount != next.VisibleCount)
@@ -325,12 +306,11 @@ public partial class App : Application
         }
 
         // 相框高度上限 / 便笺字体字号：值在 PegView 构造时算进尺寸，只能重建窗口才生效。
-        // 跟配色模式走同一个流程（先换选项再强制重建），两者同时改也只重建一次。
-        if (PegOptionsChanged(_settings, next))
-        {
-            _screens?.SetPegOptions(BuildPegOptions(next));
-            _screens?.Rebuild(force: true);
-        }
+        // 先把新选项换进去，最后**统一**重建一次：配色模式和便笺样式同时改时，
+        // 各建一次会让条子拆装两遍、肉眼看到闪一下。任一项变了就重建，两项都变也只建一次。
+        var pegChanged = PegOptionsChanged(_settings, next);
+        if (pegChanged) _screens?.SetPegOptions(BuildPegOptions(next));
+        if (colorChanged || pegChanged) _screens?.Rebuild(force: true);
     }
 
     /// <summary>相框/便笺渲染相关设置是否变了（决定要不要重建条子）。</summary>
