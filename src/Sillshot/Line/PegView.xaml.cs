@@ -252,7 +252,13 @@ public partial class PegView : UserControl
         Body.RenderTransformOrigin = new Point(0.5, (ClipTop + ClipHeight / 2) / Height);
     }
 
-    /// <summary>钉住状态被 store 原地改了：只换夹子颜色，相框/位置/摆动都不动。</summary>
+    /// <summary>
+    /// 钉住状态/配色变化：只换夹子颜色。
+    ///
+    /// 相框本体**不再有任何边框和底色**——那圈 1px 半透明白边会在 125% 缩放下
+    /// 渲染成约 1.5px 的浅色线，横贯照片顶部，看起来像"一条高光带"。
+    /// 圆角裁剪已经把四角收进框内，不需要描边来界定边缘。
+    /// </summary>
     public void RefreshPinned()
     {
         if (Shot.Pinned)
@@ -260,8 +266,6 @@ public partial class PegView : UserControl
             ClipRing.Background = PinnedClip;
             ClipRing.BorderBrush = PinnedClip;
             ClipRing.BorderThickness = new Thickness(1);
-            Frame.BorderBrush = PinnedClip;
-            Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
             return;
         }
 
@@ -272,16 +276,12 @@ public partial class PegView : UserControl
                 ClipRing.Background = GreyClip;
                 ClipRing.BorderBrush = GreyClipEdge;
                 ClipRing.BorderThickness = new Thickness(1);
-                Frame.BorderBrush = GreyFrameBrush;
-                Frame.Background = GreyFrameFill;
                 break;
 
             default:
                 ClipRing.Background = _useLightForeground ? LightClip : DarkClip;
                 ClipRing.BorderBrush = _useLightForeground ? LightFrameBrush : DarkFrameBrush;
                 ClipRing.BorderThickness = new Thickness(1);
-                Frame.BorderBrush = _useLightForeground ? LightFrameBrush : DarkFrameBrush;
-                Frame.Background = _useLightForeground ? LightFrameFill : DarkFrameFill;
                 break;
         }
     }

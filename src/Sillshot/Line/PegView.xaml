@@ -12,12 +12,12 @@
             </TransformGroup>
         </Grid.RenderTransform>
 
-        <!-- 相框：图片本身就是主视觉，框只做 1px 极淡描边定位。
-             之前那层半透明白底（#1FFFFFFF）+ Margin=3 会在浅色桌面上露出亮带，
-             截图里图片右侧的高光条就是它。现在背景全透明、图片铺满，
-             并且给 Frame 自己的 Image 加圆角裁剪，避免方角压在圆角上出锯齿亮边。 -->
+        <!-- 相框：图片就是主体，**完全没有描边**。
+             那圈 1px 半透明白边（#2AFFFFFF）在 125% 缩放下会渲染成约 1.5px 的浅色线，
+             视觉上就是横贯照片顶部的一条"高光带"——之前误以为是绳子或热区，其实是它。
+             圆角裁剪已经把四角收进框内，不再需要描边来界定边缘。 -->
         <Border x:Name="Frame" CornerRadius="8" Background="Transparent"
-                BorderBrush="#2AFFFFFF" BorderThickness="1"
+                BorderThickness="0"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0">
             <Border.Effect>
                 <DropShadowEffect x:Name="FrameShadow"
