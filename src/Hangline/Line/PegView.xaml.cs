@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Hangline.Core;
+using Hangline.Core.Physics;
 using Hangline.Diagnostics;
 using Hangline.Services;
 using Microsoft.Win32;
@@ -32,11 +33,11 @@ public partial class PegView : UserControl
 
     private const int LongPressMilliseconds = 550;
 
-    /// <summary>挂上时的起始摆角（度）。越大晃得越夸张。</summary>
-    private const double DropStartAngle = 26;
+    /// <summary>挂上时的起始摆角（弧度）。真实单摆用弧度。≈ -24°。</summary>
+    private const double DropStartRadians = -Math.PI / 7.5;   // -24°
 
-    /// <summary>挂上时的初始角速度，给摆动一点"惯性"，不然只是单摆回落。</summary>
-    private const double DropKickVelocity = 52;
+    /// <summary>挂上时的初始角速度（弧度/秒），给摆动一点"被甩上去"的惯性。</summary>
+    private const double DropKickRadiansPerSec = 1.1;
 
     /// <summary>摆动允许达到的最大角度（度）。region 留白按它算，改大要同步。</summary>
     public const double MaxSwayAngle = 30;
@@ -64,9 +65,9 @@ public partial class PegView : UserControl
     private static readonly Brush GreyFrameBrush = Freeze(new SolidColorBrush(Color.FromArgb(0x55, 0xC8, 0xC8, 0xD0)));
     private static readonly Brush GreyFrameFill = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0x80, 0x80, 0x88)));
 
-    // 摆动弹簧：阻尼压到 5.5（ζ≈0.29，明显欠阻尼），挂上后来回晃五六次才停。
-    // 刚性降到 70：摆得更慢、幅度更大，像厚衣服的惯性而不是薄纸片。
-    private readonly Spring _sway = new(0) { Damping = 5.5, Stiffness = 70 };
+    // 真实单摆：长度 1.3、阻尼 0.32（欠阻尼），挂上新图后真实来回晃好几下才停。
+    // 起手再加一点角速度，让单摆有"被挂上时甩了一下"的惯性，而不是纯从静止回落。
+    private readonly Pendulum _pendulum = new(-0.42, 0.9, 1.3, 0.32) { Gravity = 9.81 };
 
     // 往下拽的弹簧：独立于摆动。故意做软（刚性低、阻尼小），拉下去有"被重物坠着"的手感，
     // 松手回弹时也会稍微冲过原位再落回。
@@ -665,11 +666,11 @@ public partial class PegView : UserControl
     /// <summary>
     /// 新截图落下：像真衣服挂在绳上那样，来回晃几下再停。
     ///
-    /// 靠三个参数凑出手感：
-    /// - 起始角度 15°（够明显，让人看见"它被挂上去了"）
-    /// - 阻尼比调低（_sway 的 Damping 用 8，Stiffness 90 → ζ≈0.42），会来回摆 3~4 次
-    /// - 目标保持 0（绳子在中间）
-    /// 每帧由 LineWindow 的 ticker 推进，直到振幅进入静止阈值。
+    /// 用真实单摆凑出手感：
+    /// - 起始摆角约 -24°（rad≈-0.42，够明显，让人看见"它被挂上去了"）
+    /// - 再 Kkick 一点角速度（rad/s），抵消"从静止释放会先往一边走"的单调回落，
+    ///   带上"被挂上时甩了一下"的惯性
+    /// 目标平衡就是 0（绳在中间）。每帧由 LineWindow 的 ticker 推进，直到振幅进入静止阈值。
     /// </summary>
     public void PlayDrop()
     {
@@ -678,30 +679,28 @@ public partial class PegView : UserControl
         Pull.Y = 0;
 
         // 起手给一个"被挂歪"的角度 + 一个小角速度，两个一起才有衣服那种惯性。
-        _sway.JumpTo(-DropStartAngle);
-        _sway.Target = 0;
-        _sway.Kick(DropKickVelocity);
+        _pendulum.SetState(-DropStartRadians, _pendulum.Omega + DropKickRadiansPerSec);
 
         // 立刻写进视觉：否则第一帧会先直着出现，再跳到起始角。
-        Sway.Angle = _sway.Value;
-        UpdateShadowFromSway(_sway.Value);
+        Sway.Angle = _pendulum.Theta * 180 / Math.PI;
+        UpdateShadowFromSway(_pendulum.Theta * 180 / Math.PI);
         _settled = false;
     }
 
-    public void Nudge(double velocity) => _sway.Kick(velocity);
+    public void Nudge(double velocity) => _pendulum.Kick(velocity);
 
     /// <summary>
-    /// 推进一帧：摆动 + 下拽两个弹簧都算，再把值写进视觉。
+    /// 推进一帧：摆动（真实单摆）+ 下拽（弹簧）都算，再把值写进视觉。
     /// 返回 true 表示两个都已停稳（LineWindow 的 ticker 靠这个判断何时可以停）。
     /// </summary>
     public bool StepSway(double dt)
     {
-        var swaySettled = _sway.Step(dt);
+        var swaySettled = _pendulum.Step(dt);
         var pullSettled = _pullSpring.Step(dt);
 
-        Sway.Angle = _sway.Value;
+        Sway.Angle = _pendulum.Theta * 180 / Math.PI;
         Pull.Y = _pullSpring.Value;
-        UpdateShadowFromSway(_sway.Value);
+        UpdateShadowFromSway(_pendulum.Theta * 180 / Math.PI);
 
         _settled = swaySettled && pullSettled;
         return _settled;
@@ -791,11 +790,10 @@ public partial class PegView : UserControl
         UpdateShadowFromSway(Sway.Angle);
     }
 
-    /// <summary>松手/取消：下拽和倾斜都交给弹簧回弹，不是瞬间归位。</summary>
+    /// <summary>松手/取消：下拽交给弹簧回弹，不是瞬间归位（摆动是真实单摆，自身会回到平衡 0）。</summary>
     private void ReleasePullAndTilt()
     {
         _pullSpring.Target = 0;
-        _sway.Target = 0;
         RequestAnimation();
     }
 

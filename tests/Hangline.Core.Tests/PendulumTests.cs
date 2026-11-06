@@ -54,4 +54,21 @@ public class PendulumTests
         p.Kick(2.0);
         Assert.True(p.Omega > 1.9, "kick 应增加角速度");
     }
+
+    [Fact]
+    public void SetThetaReplacesAngle()
+    {
+        var p = Make(0.1, 0.2);
+        p.SetTheta(-0.42);
+        Assert.Equal(-0.42, p.Theta);
+    }
+
+    [Fact]
+    public void SetStateSetsBoth()
+    {
+        var p = Make(0.1, 0.2);
+        p.SetState(0.5, 0.9);
+        Assert.Equal(0.5, p.Theta);
+        Assert.Equal(0.9, p.Omega);
+    }
 }

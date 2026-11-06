@@ -30,6 +30,7 @@ public sealed class RopeVisual : FrameworkElement
     public const double AnchorY = 30;   // 夹子中心 = 绳子穿过的位置
     public const double EdgeY = 26;     // 两端略高，视觉上像被拉直
     public const double Sag = 6;        // 段间下垂量
+    public const double MaxSag = 30;    // 挂满时夹子的最大下沉量上限（配合 Height 预算）
     public const double HeightPx = 40;  // 0..Sag 足够画下整条绳
 
     // 深色桌面 → 白绳（半透明，免得糊成一条亮带）；浅色桌面 → 黑绳。
@@ -63,10 +64,22 @@ public sealed class RopeVisual : FrameworkElement
     }
 
     public void Layout(double width, IReadOnlyList<double> centers)
+        => Layout(width, centers, null);
+
+    /// <summary>
+    /// 布绳：centers 是每个夹子中心的 x，sags（同长度，可空）是每个夹子相对绳子带顶部
+    /// 的额外下坠量（挂得多 → sag 大 → 绳子和相框一起往下沉）。sags 为空时保持旧的固定下垂。
+    /// </summary>
+    public void Layout(double width, IReadOnlyList<double> centers, IReadOnlyList<double>? sags)
     {
-        _pegs = centers.Select(c => new Point(c, AnchorY)).ToArray();
+        _pegs = new Point[centers.Count];
+        for (var i = 0; i < centers.Count; i++)
+        {
+            var sagY = sags is { Count: > 0 } ? sags[i] : Sag;
+            _pegs[i] = new Point(centers[i], AnchorY + sagY);
+        }
         Width = width;
-        Height = HeightPx;
+        Height = AnchorY + MaxSag;
         InvalidateVisual();
     }
 
@@ -96,20 +109,25 @@ public sealed class RopeVisual : FrameworkElement
         var geo = new StreamGeometry();
         using var ctx = geo.Open();
 
-        ctx.BeginFigure(new Point(0, EdgeY), false, false);
+        // 左右端（比中心略高，像被拉直）。最大下垂给绳带高度做参考。
+        const double endY = EdgeY;
+        ctx.BeginFigure(new Point(0, endY), false, false);
         if (_pegs.Length == 0)
         {
-            ctx.QuadraticBezierTo(new Point(w / 2, EdgeY + Sag * 2), new Point(w, EdgeY), true, false);
+            ctx.QuadraticBezierTo(new Point(w / 2, EdgeY + Sag * 2), new Point(w, endY), true, false);
         }
         else
         {
-            var prev = new Point(0, EdgeY);
+            var prev = new Point(0, endY);
             foreach (var peg in _pegs)
             {
-                ctx.QuadraticBezierTo(new Point((prev.X + peg.X) / 2, EdgeY + Sag), peg, true, false);
+                // 段间中点：把两端点取平均，绳子跟着夹子一起下沉。
+                var midY = (prev.Y + peg.Y) / 2 + (peg.Y >= endY ? Sag : 0);
+                ctx.QuadraticBezierTo(new Point((prev.X + peg.X) / 2, midY), peg, true, false);
                 prev = peg;
             }
-            ctx.QuadraticBezierTo(new Point((prev.X + w) / 2, EdgeY + Sag), new Point(w, EdgeY), true, false);
+            var lastMidY = (prev.Y + endY) / 2 + (prev.Y >= endY ? Sag : 0);
+            ctx.QuadraticBezierTo(new Point((prev.X + w) / 2, lastMidY), new Point(w, endY), true, false);
         }
 
         return geo;
