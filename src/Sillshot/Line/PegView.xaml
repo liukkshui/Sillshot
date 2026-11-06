@@ -61,8 +61,8 @@
                 <Border Grid.Row="0" Width="26" Height="16" Background="#F4E8C0"
                         HorizontalAlignment="Left" Margin="0,0,0,0" CornerRadius="4,0,6,0"/>
                 <TextBlock Grid.Row="1" x:Name="NoteText" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                           FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#333"
-                           MaxHeight="140" Margin="6,4,6,6"
+                           FontFamily="Microsoft YaHei UI" FontSize="11" Foreground="#333"
+                           MaxHeight="96" Margin="6,3,6,4"
                            TextAlignment="Left" HorizontalAlignment="Stretch"/>
             </Grid>
         </Border>

@@ -139,7 +139,10 @@ public partial class App : Application
         StartClearTimer();
 
         // 每块屏一条线 + 一个顶边热区；屏幕/缩放变化由它防抖重建。
-        var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode, _settings.VisibleCount);
+        // 相框/便笺的渲染选项（高度上限、字体字号粗细倾斜）在这里从设置构造一次，
+        // 之后每条线共用；改这些设置走 SetPegOptions + 强制重建。
+        var pegOptions = BuildPegOptions(_settings);
+        var screens = new ScreenManager(store, _settings.WriteTempFiles, _settings.LineColorMode, _settings.VisibleCount, pegOptions);
         _screens = screens;
         screens.LineRequested += line => line.SlideIn();
         screens.ScreensChanged += () =>
@@ -274,6 +277,31 @@ public partial class App : Application
         };
     }
 
+    /// <summary>
+    /// 从设置构造相框渲染选项。字体族要用本机**已装**的字体列表回退，
+    /// 否则设置里填了个不存在的字体名会渲染成方框。
+    /// </summary>
+    private static PegOptions BuildPegOptions(AppSettings settings) =>
+        PegOptions.FromSettings(settings, InstalledFontFamilies());
+
+    /// <summary>本机已装字体族名（WPF 的 Fonts.SystemFontFamilies，只在构造选项时取一次）。</summary>
+    private static List<string> InstalledFontFamilies()
+    {
+        try
+        {
+            return System.Windows.Media.Fonts.SystemFontFamilies
+                .Select(f => f.Source)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            // 取不到字体列表不该让程序起不来：交给 PegOptions 按首选值直用。
+            Log.Error("枚举系统字体失败，便笺字体回退到默认", ex);
+            return new List<string>();
+        }
+    }
+
     /// <summary>队列上限 / 清理时限即时生效：直接写进 store，不重启就淘汰或扩容。</summary>
     private void ApplyRuntimeConfig(AppSettings next)
     {
@@ -294,7 +322,23 @@ public partial class App : Application
         {
             _screens?.SetVisibleCount(next.VisibleCount);
         }
+
+        // 相框高度上限 / 便笺字体字号：值在 PegView 构造时算进尺寸，只能重建窗口才生效。
+        // 跟配色模式走同一个流程（先换选项再强制重建），两者同时改也只重建一次。
+        if (PegOptionsChanged(_settings, next))
+        {
+            _screens?.SetPegOptions(BuildPegOptions(next));
+            _screens?.Rebuild(force: true);
+        }
     }
+
+    /// <summary>相框/便笺渲染相关设置是否变了（决定要不要重建条子）。</summary>
+    private static bool PegOptionsChanged(AppSettings before, AppSettings after) =>
+        before.HeightLimitPercent != after.HeightLimitPercent ||
+        before.NoteFontSize != after.NoteFontSize ||
+        before.NoteBold != after.NoteBold ||
+        before.NoteItalic != after.NoteItalic ||
+        !string.Equals(before.NoteFontFamily, after.NoteFontFamily, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 按 ClearHours 定时整条绳子（含钉住）全清。0=禁用；设了不等 0 就每秒重启。
