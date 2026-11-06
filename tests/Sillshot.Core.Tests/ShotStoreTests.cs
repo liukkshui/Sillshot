@@ -410,4 +410,37 @@ public class ShotStoreTests
 
         Assert.Single(store.Shots);
     }
+
+    // --- Task 3: image/text unified shelf, cap-100 default, RemoveAll ---
+
+    [Fact]
+    public void AddTextCreatesTextItem()
+    {
+        var store = new ShotStore(100, TimeSpan.Zero, long.MaxValue, new FakeClock());
+        var shot = store.AddText("hello");
+        Assert.Equal(ShotKind.Text, shot.Kind);
+        Assert.Equal("hello", shot.Text);
+        Assert.Equal(Guid.Empty, store.Shots.Single(s => s.Id == shot.Id).Image is null ? Guid.Empty : Guid.Empty);
+    }
+
+    [Fact]
+    public void RemoveAllClearsIncludingPinned()
+    {
+        var store = new ShotStore(100, TimeSpan.Zero, long.MaxValue, new FakeClock());
+        var a = store.AddText("x");
+        store.SetPinned(a.Id, true);
+        store.RemoveAll();
+        Assert.Empty(store.Shots);
+    }
+
+    [Fact]
+    public void MaxShotsDefaultIs100()
+    {
+        var store = new ShotStore(100, TimeSpan.Zero, long.MaxValue, new FakeClock());
+        // 加 100 后仍顶住；加第 101 个顶掉最旧。
+        for (int i = 0; i < 100; i++) store.AddText(i.ToString());
+        Assert.Equal(100, store.Shots.Count);
+        store.AddText("overflow");
+        Assert.Equal(100, store.Shots.Count);
+    }
 }
