@@ -22,6 +22,7 @@ public partial class App : Application
     private ScreenManager? _screens;
     private FullScreenWatcher? _fullScreen;
     private SessionWatcher? _session;
+    private ClipboardWatcher? _clipboardWatcher;
     private System.Timers.Timer? _clearTimer;
     private bool _capturing;
     private bool _debugRebuild;
@@ -111,6 +112,9 @@ public partial class App : Application
             memoryBudgetBytes: 256L * 1024 * 1024,
             clock: new SystemClock());
         _store = store;
+        // 复制文本到别处 → 自动挂一张便笺上绳；每 400ms 轮询剪贴板序列号。
+        _clipboardWatcher = new ClipboardWatcher(store);
+        _clipboardWatcher.Start();
         // 临时 PNG 只在拖出/打开截图时生成；启动清一次 24h 前的，别让缓存无限长。
         ShotDragService.CleanCache();
         StartClearTimer();
@@ -330,6 +334,10 @@ public partial class App : Application
         // 停掉定时清除，避免退出途中再次触发。
         _clearTimer?.Dispose();
         _clearTimer = null;
+
+        // 停掉剪贴板监听，避免退出途中回写再次上绳。
+        _clipboardWatcher?.Dispose();
+        _clipboardWatcher = null;
 
         // 关机/退出时整条绳子（含钉住）全清：隐私——离开即不留下任何截图。
         _store?.RemoveAll();

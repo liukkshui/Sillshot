@@ -14,6 +14,18 @@ public static class ClipboardService
 {
     private const int Attempts = 3;
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan SuppressWindow = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// 本程序最后一次主动 set 文本到剪贴板的抑制截止时刻。<see cref="ClipboardWatcher"/> 在
+    /// 这段时间里忽略剪贴板变化，避免“单击复制便笺 → 又自动上绳一张”的循环。用本地时间
+    /// （与 <see cref="SystemClock"/> 的 <c>DateTime.Now</c> 同基准），否则与时区偏移相减会
+    /// 让抑制窗失效。每次成功写出就续一次窗口。
+    /// </summary>
+    public static DateTime SuppressTextUntil { get; private set; } = DateTime.MinValue;
+
+    private static void MarkSelfProduced() =>
+        SuppressTextUntil = DateTime.Now + SuppressWindow;
 
     public static bool TrySetImage(BitmapSource image)
     {
@@ -61,6 +73,7 @@ public static class ClipboardService
             try
             {
                 Clipboard.SetText(text);
+                MarkSelfProduced();
                 return true;
             }
             catch (ExternalException ex)
