@@ -54,8 +54,10 @@ public static class HotkeyGesture
         var parts = new List<string>();
         if ((modifiers & ModControl) != 0) parts.Add("Ctrl");
         if ((modifiers & ModAlt) != 0) parts.Add("Alt");
-        if ((modifiers & ModShift) != 0) parts.Add("Shift");
+        // Win 排在 Shift 前，和 Windows 官方写法一致（"Win+Shift+S"），
+        // 也让嗅探出的文本与回显文本完全同一顺序。
         if ((modifiers & ModWin) != 0) parts.Add("Win");
+        if ((modifiers & ModShift) != 0) parts.Add("Shift");
         var key = KeyInterop.KeyFromVirtualKey((int)vk);
         parts.Add(key.ToString());
         return string.Join("+", parts);
