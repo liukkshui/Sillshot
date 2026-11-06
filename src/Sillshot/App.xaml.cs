@@ -33,6 +33,13 @@ public partial class App : Application
     private bool _capturing;
     private bool _debugRebuild;
     private bool _debugFullScreen;
+
+    /// <summary>
+    /// 由开机自启的 Run 项带来的 <c>--minimized</c>：正常启动、托盘出现，但条子不自动展开。
+    /// 现有启动流程本来就不展开（只有热区悬停/热键/截图落库才 SlideIn），这个标志只用来
+    /// 在日志里区分「用户手动启动」与「开机自启」，并在未来往启动路径加自动展开时兜底。
+    /// </summary>
+    private bool _launchMinimized;
     private AppSettings _settings = new();
     private string _settingsPath = SettingsStore.GetDefaultPath();
 
@@ -82,6 +89,12 @@ public partial class App : Application
 
         _debugRebuild = e.Args.Any(a => string.Equals(a, "--debug-rebuild", StringComparison.OrdinalIgnoreCase));
         _debugFullScreen = e.Args.Any(a => string.Equals(a, "--debug-fullscreen", StringComparison.OrdinalIgnoreCase));
+
+        // 开机自启的 Run 项带 --minimized：只起托盘，条子不自动展开。现有启动流程本来就不展开
+        // （ScreenManager 建线后不 Show，只有热区悬停 / 热键 / 截图落库才 SlideIn），所以这里只需
+        // 记下标志用于日志，并在末尾的自动展开（若有）之前判断。
+        _launchMinimized = e.Args.Any(a =>
+            string.Equals(a, Sillshot.Startup.AutoStart.MinimizedArg, StringComparison.OrdinalIgnoreCase));
 
         _mutex = new Mutex(true, @"Local\Sillshot.SingleInstance", out var created);
         if (!created)
@@ -194,7 +207,10 @@ public partial class App : Application
             else Log.Error("调试全屏热键被占用：Ctrl+Alt+F8");
         }
 
-        Log.Info("Sillshot started");
+        // --minimized 的语义是"启动了但不自动展开条子"。现有启动路径本就没有展开动作
+        // （ScreenManager 只建线不 Show，展开由热区悬停 / 热键 / 截图落库触发），所以这里
+        // 无需额外判断；记进日志，方便从 %LOCALAPPDATA%\Sillshot\logs 核对自启是否走到了这条分支。
+        Log.Info(_launchMinimized ? "Sillshot started (--minimized)" : "Sillshot started");
     }
 
     /// <summary>
