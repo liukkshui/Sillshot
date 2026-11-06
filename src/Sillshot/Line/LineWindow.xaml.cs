@@ -1043,6 +1043,37 @@ public partial class LineWindow : Window
     /// <summary>当前鼠标在窗口内的 DIP 坐标是否落在允许滚动的绳带 y 范围。</summary>
     private bool IsInRopeBand(Point p) => p.Y >= RopeBandTop && p.Y <= RopeBandBottom;
 
+    /// <summary>
+    /// 全局滚轮钩子用：给定**物理屏幕坐标**，判断这次滚轮是否该由本窗口消费。
+    ///
+    /// 条子是 WS_EX_NOACTIVATE 窗口，收不到 WM_MOUSEWHEEL（系统发给前台窗口），
+    /// 所以只能靠 WheelHook 截获后按坐标判断归属。命中条件：
+    /// 1) 条子可见且已展开（收起时不该吞滚轮）；
+    /// 2) 光标落在本窗口所在显示器的水平范围内；
+    /// 3) 光标落在绳带那一条 y 带内（含当前滑动位移）。
+    /// </summary>
+    public bool HitTestWheel(int physicalX, int physicalY)
+    {
+        if (_closed || !IsVisible || !IsOpen) return false;
+
+        var g = Geometry;
+        var b = g.PhysicalBounds;
+        if (physicalX < b.Left || physicalX >= b.Right) return false;
+
+        // 物理 → 窗口内 DIP：先减去窗口原点，再除以缩放。
+        var dipY = (physicalY - b.Top) / g.Scale - Slide.Y;
+
+        // 绳带上下各留 2 DIP 容差，手感更宽容。
+        return dipY >= RopeBandTop - 2 && dipY <= RopeBandBottom + 2;
+    }
+
+    /// <summary>全局滚轮钩子用：把一次滚轮转成本窗口的视口滚动。正增量=上滚=看更早的内容。</summary>
+    public void TurnWheel(int delta)
+    {
+        ScrollBy(delta > 0 ? -1 : 1);
+        Log.Debug($"滚轮滚动 viewOffset={_viewport.Offset}/{_store.Shots.Count}");
+    }
+
     private void OnShelfMouseWheel(object sender, MouseWheelEventArgs e)
     {
         _shelf.OnMouseWheel(e);

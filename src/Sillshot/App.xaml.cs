@@ -24,6 +24,12 @@ public partial class App : Application
     private SessionWatcher? _session;
     private ClipboardWatcher? _clipboardWatcher;
     private System.Timers.Timer? _clearTimer;
+
+    /// <summary>全局滚轮钩子（只拦截绳带区域内的滚轮）。</summary>
+    private Sillshot.Line.WheelHook? _wheelHook;
+
+    /// <summary>这次滚轮命中的条子（WheelHitTest 里顺手记下，WheelTurned 直接用）。</summary>
+    private Sillshot.Line.LineWindow? _wheelTarget;
     private bool _capturing;
     private bool _debugRebuild;
     private bool _debugFullScreen;
@@ -125,6 +131,25 @@ public partial class App : Application
         screens.LineRequested += line => line.SlideIn();
         screens.ScreensChanged += () =>
             Log.Info($"显示器布局已更新：{screens.Lines.Count} 条线 / {screens.HotspotCount} 个热区");
+
+        // 全局滚轮钩子：条子是 WS_EX_NOACTIVATE，收不到 WM_MOUSEWHEEL（系统发给前台窗口），
+        // 只能靠低级钩子截获。只有光标落在某条绳子的绳带内时才会被吞掉并转成横向滚动，
+        // 其他位置一律放行，不影响任何程序。
+        _wheelHook = new Sillshot.Line.WheelHook();
+        _wheelHook.WheelHitTest = (x, y) =>
+        {
+            foreach (var line in screens.Lines)
+            {
+                if (line.HitTestWheel(x, y))
+                {
+                    _wheelTarget = line;
+                    return true;
+                }
+            }
+            _wheelTarget = null;
+            return false;
+        };
+        _wheelHook.WheelTurned = delta => _wheelTarget?.TurnWheel(delta);
 
         _tray.ToggleLineRequested += TogglePrimaryLine;
         _tray.CanUndo = () => store.CanUndo;
@@ -347,6 +372,12 @@ public partial class App : Application
 
         // 关机/退出时整条绳子（含钉住）全清：隐私——离开即不留下任何截图。
         _store?.RemoveAll();
+
+        // 卸载全局滚轮钩子：低级钩子必须显式释放，否则进程退出后系统里会留一个
+        // 指向已卸载回调的钩子项（输入会变卡）。
+        _wheelHook?.Dispose();
+        _wheelHook = null;
+        _wheelTarget = null;
 
         // 先退订静态事件（SystemEvents.SessionSwitch 持有强引用）：不解绑进程退出后仍被吊住。
         if (_session is not null)
