@@ -36,9 +36,6 @@ public partial class LineWindow : Window
 
     // 摆动时相框底角会甩出 sin(8°)*162 ≈ 22px；region 必须包住摆动和阴影，否则画面被切。
     // 竖向余量：相框顶 18、底 24 已含在 PegView 高度里，这里只补阴影（blur 24 + depth 6）。
-    private const double RegionPadX = 16;
-    private const double RegionPadTop = 8;
-    private const double RegionPadBottom = 8;
 
     // 右边的两个“工具”也必须进 region，否则鼠标根本看不见它们。
     // 撤销钉在绳子带里（16..42），拖出时才让垃圾桶（4..50）顶掉它，二者不共存。
@@ -76,7 +73,6 @@ public partial class LineWindow : Window
     private int _lastCount = -1;
     private bool _rebuildQueued;
     private bool _dragActive;
-    private double _regionSlideY = double.NaN;
     /// <summary>当前配色：true=亮色（深色桌面）。展开前采样桌面亮度决定。</summary>
     private bool _useLightForeground = true;
     /// <summary>当前配色档位（含中性灰）。</summary>
@@ -175,8 +171,7 @@ public partial class LineWindow : Window
             _source = (HwndSource)PresentationSource.FromVisual(this)!;
             _source.AddHook(NoActivateHook);
             ApplyPlacement(log: true);
-            ApplyRegion();
-        };
+            };
 
         // SourceInitialized 之后 WPF 还可能按自己的 DIP 尺寸再摆一次；Loaded 是最后一次纠偏。
         Loaded += (_, _) =>
@@ -287,8 +282,7 @@ public partial class LineWindow : Window
                  $"dip={Width:0.##}x{Height:0.##}");
 
         ApplyPlacement(log: true);
-        LayoutPegs();   // 内含 ApplyRegion
-        ApplyRegion();
+        LayoutPegs();
     }
 
     private void OnStoreChanged(object? sender, EventArgs e)
@@ -397,8 +391,7 @@ public partial class LineWindow : Window
         {
             _rope.Layout(width, Array.Empty<double>());
             UpdateChrome();
-            ApplyRegion();
-            LogPegLayout(width);
+                LogPegLayout(width);
             return;
         }
 
@@ -443,7 +436,6 @@ public partial class LineWindow : Window
 
         _rope.Layout(width, centers, sags);
         UpdateChrome();
-        ApplyRegion();
         LogPegLayout(width);
     }
 
@@ -460,113 +452,10 @@ public partial class LineWindow : Window
                  $"width={width:0.##}dip right={right:0.##}dip");
     }
 
-    /// <summary>
-    /// 用窗口 region 把“没有相框”的地方从窗口里挖掉：分层窗口的 HTTRANSPARENT 只对同线程窗口有效，
-    /// 别的进程收不到点击；region 是 OS 级的裁剪，跨进程也成立。
-    /// </summary>
-    private void ApplyRegion()
-    {
-        if (_closed || _source is null) return;
-        var hwnd = _source.Handle;
-        if (hwnd == IntPtr.Zero) return;
-
-        var width = ActualWidth > 0 ? ActualWidth : Width;
-        if (double.IsNaN(width) || width <= 0) return;
-
-        if (!NativeMethods.GetWindowRect(hwnd, out var windowRect)) return;
-
-        Point clientOrigin;
-        try
-        {
-            clientOrigin = PointToScreen(new Point(0, 0));
-        }
-        catch (InvalidOperationException)
-        {
-            // 还没接上 PresentationSource：下一次布局/动画帧再试。
-            return;
-        }
-
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var offsetX = (int)(clientOrigin.X - windowRect.Left);
-        var offsetY = (int)(clientOrigin.Y - windowRect.Top);
-        var slide = Slide.Y;
-
-        var region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
-        if (region == IntPtr.Zero) return;
-
-        var closed = !IsOpen && slide <= -LineHeight + 0.5;
-        if (!closed)
-        {
-            // DIP → 设备像素；窗口 region 的坐标以窗口左上角为原点。
-            void Add(double left, double top, double right, double bottom)
-            {
-                var l = offsetX + (int)Math.Floor(left * dpi.DpiScaleX);
-                var t = offsetY + (int)Math.Floor(top * dpi.DpiScaleY);
-                var r = offsetX + (int)Math.Ceiling(right * dpi.DpiScaleX);
-                var b = offsetY + (int)Math.Ceiling(bottom * dpi.DpiScaleY);
-                if (r <= l || b <= t) return;
-
-                var part = NativeMethods.CreateRectRgn(l, t, r, b);
-                if (part == IntPtr.Zero) return;
-                NativeMethods.CombineRgn(region, region, part, NativeMethods.RGN_OR);
-                NativeMethods.DeleteObject(part);
-            }
-
-            // 绳子横贯整条，必须给一条带子；相框各自一块。
-            //
-            // 摆动期间**直接给整块条子区域**，而不是逐相框算旋转包围盒。
-            // 之前用 PegView.AnimationBounds 按 30° 算包围盒，但它是静态估算，
-            // 实际摆动叠加下拽、阴影扩散、以及逐帧的滑动位移后经常差几像素，
-            // region 一裁就会露出下面的桌面 —— 视觉上就是"照片摆到某处突然变得像透视镜"。
-            // 摆动最多一两秒，这期间区域大一点不影响使用；静止后再收回紧边。
-            var animating = AnyPegAnimating();
-
-            if (animating)
-            {
-                // 动画期间：整块条子都保留，绝不裁掉正在动的照片。
-                Add(0, slide, width, LineHeight + slide);
-            }
-            else
-            {
-                Add(0, RopeBandTop + slide, width, RopeBandBottom + slide);
-                foreach (var peg in _ordered)
-                {
-                    var left = Canvas.GetLeft(peg);
-                    var top = Canvas.GetTop(peg) + slide;
-
-                    // 静止：相框正立，只需要一点点阴影余量。
-                    Add(left - RegionPadX, top - RegionPadTop,
-                        left + peg.Width + RegionPadX, top + peg.Height + RegionPadBottom);
-                }
-            }
-
-            // 拖出时垃圾桶顶掉撤销：两者永远只有一个可交互，region 也只放一个。
-            if (_dragActive)
-            {
-                Add(width - ChromeMarginRight - TrashWidth, TrashTop + slide,
-                    width - ChromeMarginRight, TrashTop + TrashHeight + slide);
-            }
-            else if (_store.CanUndo)
-            {
-                Add(width - ChromeMarginRight - UndoWidth, UndoTop + slide,
-                    width - ChromeMarginRight, UndoTop + UndoHeight + slide);
-            }
-        }
-
-        if (NativeMethods.SetWindowRgn(hwnd, region, true) == 0)
-        {
-            // 失败时 region 还归我们；成功则系统接管，不能再删。
-            NativeMethods.DeleteObject(region);
-            Log.Error($"设置窗口 region 失败 hwnd=0x{hwnd.ToInt64():X}");
-            return;
-        }
-
-        _regionSlideY = slide;
-    }
 
     /// <summary>
     /// 右边工具区的可见性：拖出时只有垃圾桶，平时只有（可撤销时）↩。
-    /// 它同时决定 region 里放哪块矩形，所以改完必须重新 ApplyRegion。
+    /// 改完必须调用 LayoutPegs 重新定位。
     /// </summary>
     private void UpdateChrome()
     {
@@ -583,7 +472,6 @@ public partial class LineWindow : Window
         if (_closed) return;
         _dragActive = true;
         UpdateChrome();
-        ApplyRegion();
     }
 
     private void OnDragEnded()
@@ -591,7 +479,6 @@ public partial class LineWindow : Window
         if (_closed) return;
         _dragActive = false;
         UpdateChrome();
-        ApplyRegion();
     }
 
     private void OnUndoClick(object sender, RoutedEventArgs e)
@@ -608,7 +495,6 @@ public partial class LineWindow : Window
 
         // Undo 失败（目标被淘汰）时 store 不发 Changed，撤销按钮得自己刷新。
         UpdateChrome();
-        ApplyRegion();
     }
 
     private void OnTrashDragOver(object sender, DragEventArgs e)
@@ -730,18 +616,9 @@ public partial class LineWindow : Window
             if (!peg.StepSway(dt)) pegsSettled = false;
         }
 
-        // region 跟着滑动走：收起时窗口整块消失，展开时只留下相框和绳子。
-        // 动画期间还要每帧重算——region 的留白大小在动画中/静止后不一样，
-        // 只在 Slide 变化时才更新的话，摆完的紧留白要等下次滑动才生效。
-        if (double.IsNaN(_regionSlideY) || Math.Abs(Slide.Y - _regionSlideY) > 0.5 || AnyPegAnimating())
-        {
-            ApplyRegion();
-        }
-
         // 滑入/滑出停稳还不算完：还有任何相框在摆、或滚动过渡没停，就要继续 tick。
         if (slideSettled && pegsSettled && scrollSettled)
         {
-            ApplyRegion(); // 落点可能只差不到半个像素，收尾再对齐一次
             _ticker.Stop();
             Log.Debug($"ticker settled device={DeviceName} target={_spring.Target:0.##} slideY={Slide.Y:0.##}");
         }
@@ -833,9 +710,7 @@ public partial class LineWindow : Window
         _openedAtTick = Environment.TickCount64;
         _spring.JumpTo(0);
         Slide.Y = 0;
-        _regionSlideY = double.NaN;
         if (!IsVisible) Show();
-        ApplyRegion();
         StartCursorWatch();
     }
 
@@ -1029,7 +904,6 @@ public partial class LineWindow : Window
             var padLeft = (peg.Width - bodyWidth) / 2;
             Canvas.SetLeft(peg, bodyLeft - padLeft + offset + peg.EnterOffset);
         }
-        ApplyRegion();
     }
 
     /// <summary>
