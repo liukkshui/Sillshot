@@ -13,9 +13,10 @@
 | 1 | 开机自启动 | 写注册表 Run 项，设置里可开关 |
 | 2 | 热键自动嗅探 | 点按钮后抓取用户按下的组合键，填进输入框并当场验证可注册 |
 | 3 | 便笺缩小 | 便笺从 200×162 缩到 160×120 |
-| 4 | 复制文本自动弹出 | 与截图一致，设置里可关 |
-| 5 | 滚动过渡距离优化 | 滚轮过渡从 46 DIP 收到 44 DIP（轻快），入场偏移同步缩短 |
-| 6 | 图片高度上限 | 默认条子高度的 40%，设置里 10% 一档可调；为长截图做准备 |
+| 4 | 自动弹出开关 | 截图、文本**各自一个**开关，默认都开 |
+| 5 | 便笺文字样式 | 字体、字号、加粗、倾斜可配 |
+| 6 | 滚动过渡距离优化 | 滚轮过渡从 46 DIP 收到 44 DIP（轻快），入场偏移同步缩短 |
+| 7 | 图片高度上限 | 默认条子高度的 40%，设置里 10% 一档可调；为长截图做准备 |
 
 ### 非目标（v3.0 不做）
 
@@ -97,19 +98,56 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run
 
 ---
 
-## 5. 复制文本自动弹出
+## 5. 自动弹出（截图与文本各一个开关）
 
 ### 5.1 行为
 
-`ClipboardWatcher` 检测到新文本并 `store.AddText` 后，调用 `screens.PrimaryLine?.SlideIn()`——与截图完成后的行为完全一致。
+| 来源 | 触发点 | 行为 |
+|---|---|---|
+| 截图完成 | `App.StartCapture` 里 `store.Add` 成功后 | 若 `AutoShowOnScreenshot` 为真，则 `PrimaryLine.SlideIn()` |
+| 复制文本 | `ClipboardWatcher` 里 `store.AddText` 成功后 | 若 `AutoShowOnCopy` 为真，则 `PrimaryLine.SlideIn()` |
+
+两者**互相独立**，各自一个开关，互不影响对方。
 
 ### 5.2 设置项
 
-- `AppSettings.AutoShowOnCopy`（bool，默认 `true`）。
-- 设置窗 CheckBox「复制文本时自动弹出晾衣绳」。
-- 关闭后：文本仍照常上绳，只是条子不自动滑出（用户手动呼出才看得到）。
+- `AppSettings.AutoShowOnScreenshot`（bool，默认 `true`）
+- `AppSettings.AutoShowOnCopy`（bool，默认 `true`）
+- 设置窗两个 CheckBox：
+  - 「截图后自动弹出晾衣绳」
+  - 「复制文本后自动弹出晾衣绳」
+- 关闭后：条目仍照常上绳，只是条子不自动滑出（用户手动呼出才看得到）。
 
-> 注意：截图后的自动弹出**不受此开关影响**，保持现有行为（用户已确认两者应一致，但单独给文本一个开关更可控）。若用户希望统一开关，后续可合并。
+> 为什么拆两个：截图通常是主动操作、希望立刻看到结果；而复制文本可能一天几十次（写代码、复制链接），每次都弹一条会烦。分开控制才合理。
+
+### 5.3 实现注意
+
+`App.StartCapture` 里当前是无条件 `_screens?.PrimaryLine?.SlideIn()`，要改成读设置判断。`ClipboardWatcher` 需要拿到一个"上绳后是否弹出"的回调或设置值（它目前只有 `ShotStore` 引用），最小改法：给 `ClipboardWatcher` 构造参数加一个 `Func<bool> shouldPopOut`，由 `App` 传入。
+
+---
+
+## 5A. 便笺文字样式设置
+
+### 5A.1 可配置项
+
+| 设置 | 类型 | 默认 | 范围 |
+|---|---|---|---|
+| 字体 | ComboBox（系统已装字体） | `Microsoft YaHei UI` | 本机字体列表 |
+| 字号 | Slider | `11` | 9~16，整数 |
+| 加粗 | CheckBox | `false` | — |
+| 倾斜 | CheckBox | `false` | — |
+
+### 5A.2 行为
+
+- 只影响**文本便笺**的正文渲染，不影响图片相框、尺寸标签、菜单。
+- 字号调大后便笺仍是 160×120 固定外框，文字超出时按现有 `TextTrimming` 显示省略号（不撑破卡片）。
+- 已挂的便笺不会实时更新样式——保存设置后重建条子才生效（与高度上限一致的处理方式）。
+
+### 5A.3 字体列表怎么取
+
+`System.Windows.Media.Fonts.SystemFontFamilies` 枚举本机字体，按 `Source` 排序。默认项若不在列表里（极少数精简系统），回退到 `Microsoft YaHei UI` → `Segoe UI` → 第一个可用字体。
+
+> 字体名可能带本地化后缀（如 "Microsoft YaHei" vs "Microsoft YaHei UI"），存用户选中的 `Source` 字符串即可，加载时用 `new FontFamily(name)` 容错回退。
 
 ---
 
@@ -160,10 +198,14 @@ maxFrameHeight = LineHeight * HeightLimitPercent / 100
 |---|---|---|
 | 热键区 | 每个热键输入框右侧加「嗅探」按钮 | — |
 | 启动区 | CheckBox「开机自动启动」 | `LaunchAtLogin` |
-| 行为区 | CheckBox「复制文本时自动弹出晾衣绳」 | `AutoShowOnCopy` |
-| 行为区 | ComboBox/Slider「图片最大高度」20%~90%，10% 一档 | `HeightLimitPercent` |
+| 行为区 | CheckBox「截图后自动弹出晾衣绳」 | `AutoShowOnScreenshot` |
+| 行为区 | CheckBox「复制文本后自动弹出晾衣绳」 | `AutoShowOnCopy` |
+| 行为区 | Slider「图片最大高度」20%~90%，10% 一档，带数值标签 | `HeightLimitPercent` |
+| 便笺区 | ComboBox 字体 | `NoteFontFamily` |
+| 便笺区 | Slider 字号 9~16 | `NoteFontSize` |
+| 便笺区 | CheckBox「加粗」/「倾斜」 | `NoteBold` / `NoteItalic` |
 
-窗体会变长，改为可滚动（`ScrollViewer` 包住 `StackPanel`）。
+窗体会变长，改为可滚动（`ScrollViewer` 包住 `StackPanel`），并分组加小标题。
 
 ---
 
@@ -179,16 +221,19 @@ maxFrameHeight = LineHeight * HeightLimitPercent / 100
 
 ### Core 可测
 
-- `AppSettings` 新字段默认值（`LaunchAtLogin=false`、`AutoShowOnCopy=true`、`HeightLimitPercent=40`）。
+- `AppSettings` 新字段默认值（`LaunchAtLogin=false`、`AutoShowOnScreenshot=true`、`AutoShowOnCopy=true`、`HeightLimitPercent=40`、`NoteFontFamily="Microsoft YaHei UI"`、`NoteFontSize=11`、`NoteBold=false`、`NoteItalic=false`）。
 - 百分比 → 像素换算（20%/40%/90% 三档）。
+- 字号 clamp（9~16）。
 - 热键嗅探的修饰键判定抽成纯函数 `HotkeySniffer.TryMake(mods, key)`，覆盖：只有修饰键、只有字母、Ctrl+字母、Ctrl+Alt+F5、Esc 取消。
+- 便笺字体是否加粗/倾斜的 `FontWeight`/`FontStyle` 换算。
 
 ### UI 手动
 
 - 开机自启：设置开启后查注册表确有值；重启程序验证自启（或手工跑 Run 项命令）。
 - 热键嗅探：点按钮 → 按 Ctrl+Shift+X → 输入框出现该文本 → 试注册成功；按被占用组合提示失败。
 - 便笺缩小：复制文本，肉眼确认便笺变小且文字可读。
-- 自动弹出：复制文本后条子自动滑出；关闭设置后不再自动弹。
+- 自动弹出（两个开关各测一遍）：截图后条子弹/不弹；复制文本后条子弹/不弹；且互不影响。
+- 便笺样式：改字体、字号、加粗、倾斜后重建，外观正确变化。
 - 滚动距离：滚轮切换照片，位移不夸张。
 - 高度上限：截一张竖长图，确认缩略图被等比缩小、不裁切；改设置后重建生效。
 
