@@ -19,6 +19,10 @@
         <TextBlock Text="自动清理（分钟，0 = 不清理）" Margin="0,0,0,4"/>
         <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,14"/>
 
+        <!-- 启动区：写入 HKCU 的 Run 项，保存时立刻生效。 -->
+        <TextBlock Text="启动" Margin="0,0,0,4"/>
+        <CheckBox x:Name="LaunchAtLogin" Content="开机自动启动" Margin="0,0,0,14"/>
+
         <!-- 绳子配色：中性灰用双色描边，深浅背景都看清。 -->
         <TextBlock Text="绳子与夹子颜色" Margin="0,0,0,4"/>
         <ComboBox x:Name="LineColor" Padding="6" Margin="0,0,0,4">

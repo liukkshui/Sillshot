@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using Hangline.Core;
+using Hangline.Diagnostics;
+using Hangline.Startup;
 
 namespace Hangline.UI;
 
@@ -49,6 +51,7 @@ public partial class SettingsWindow : Window
         LineColor.SelectedIndex = IndexOf(settings.LineColorMode);
         UpdateLineColorHint();
         LineColor.SelectionChanged += (_, _) => UpdateLineColorHint();
+        LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
     }
 
     private static int IndexOf(string mode)
@@ -75,7 +78,7 @@ public partial class SettingsWindow : Window
             ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,
             TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
             WriteTempFiles = _settings.WriteTempFiles,
-            LaunchAtLogin = _settings.LaunchAtLogin,
+            LaunchAtLogin = LaunchAtLogin.IsChecked == true,
             Language = _settings.Language,
             LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
         };
@@ -91,6 +94,19 @@ public partial class SettingsWindow : Window
         {
             MessageBox.Show("热键被其他程序占用了，换一个试试。", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
             _applyHotkeys(_settings);   // 回滚到旧热键
+            return;
+        }
+
+        // 注册表写失败要当成整次保存失败：既不能留下"设置说开机自启、注册表却没有"的
+        // 不一致状态，也要把热键回滚回去，让用户改完重试时一切从头来。
+        if (!AutoStart.SetEnabled(next.LaunchAtLogin) ||
+            AutoStart.IsEnabled() != next.LaunchAtLogin)
+        {
+            Log.Error($"开机自启设置未生效（enabled={next.LaunchAtLogin}）");
+            MessageBox.Show("没能写入开机自启项，设置未保存。", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
+            _applyHotkeys(_settings);                      // 回滚热键
+            AutoStart.SetEnabled(_settings.LaunchAtLogin); // 注册表也回到旧状态
+            LaunchAtLogin.IsChecked = _settings.LaunchAtLogin;
             return;
         }
 
