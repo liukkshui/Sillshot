@@ -55,6 +55,11 @@ public partial class LineWindow : Window
     private readonly List<PegView> _ordered = new();
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight, Damping = 16 };
+
+    /// <summary>滚动过渡的横向弹簧：与条子滑动互不干扰，只负责 Stage 那一下回弹。</summary>
+    private readonly Spring _scrollSlide = new(0) { Damping = 14, Stiffness = 150 };
+    private long _scrollSlideStart;
+    private const double ScrollSlideDistance = 46;
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
     private readonly ShelfScroll _shelf;
@@ -396,6 +401,15 @@ public partial class LineWindow : Window
         // 空间不够时允许相框叠压（步长缩小），但绝不飞到屏幕外；空间富余时也不摊得太开。
         var spacing = _ordered.Count > 1 ? Math.Min(maxSpacing, usable / (_ordered.Count - 1)) : 0;
 
+        // 整排水平居中，并在窄屏时保底间距，避免摆动时两两叠压。
+        var minSpacing = maxPeg * 1.2;
+        if (_ordered.Count > 1)
+        {
+            spacing = Math.Min(maxSpacing, Math.Max(minSpacing, usable / (_ordered.Count - 1)));
+        }
+        var rowWidth = (_ordered.Count - 1) * spacing + maxPeg;
+        var startX = Math.Max(side, (width - rowWidth) / 2);
+
         var centers = new List<double>(_ordered.Count);
         // 悬垂：挂载越多（weight 越大）绳子中段坠得越狠。所有挂载点按各自 x 用 SagAt
         // 求 y 下坠，相框夹子中心和绳子折点同步下移，视觉上"绳子坠着相框一起沉"。
@@ -404,15 +418,18 @@ public partial class LineWindow : Window
         var sags = new double[_ordered.Count];
         for (var i = 0; i < _ordered.Count; i++)
         {
-            var center = side + maxPeg / 2 + i * spacing;
+            var center = startX + maxPeg / 2 + i * spacing;
             centers.Add(center);
             _ordered[i].CenterX = center;
             Canvas.SetLeft(_ordered[i], center - _ordered[i].Width / 2);
 
             // 该相框相对绳带水平位置的下坠量（抛物线：两端 0、中心最深）。
             sags[i] = SuspensionLine.SagAt(width / 2, maxSag, width, center);
-            // 相框整体下沉：夹子锚点（PegView 内 16）要落在下沉后的绳子上 → 原 14 + sag。
-            Canvas.SetTop(_ordered[i], 14 + sags[i]);
+            // 相框整体下沉：夹子中心必须落在下沉后的绳子上。
+            // RopeVisual 的锚点 = AnchorY + sag；PegView 内夹子中心 = ClipTop + ClipHeight/2。
+            // 两边基准要一致，否则出现"绳子沉了、图没沉"的错位（之前写死 14 就差在这里）。
+            var anchorInPeg = PegView.ClipTop + PegView.ClipHeight / 2;
+            Canvas.SetTop(_ordered[i], RopeVisual.AnchorY + sags[i] - anchorInPeg);
         }
 
         _rope.Layout(width, centers, sags);
@@ -685,6 +702,11 @@ public partial class LineWindow : Window
         var slideSettled = _spring.Step(dt);
         Slide.Y = _spring.Value;
 
+        // 滚动过渡：Stage 横向滑一下再弹回。
+        var scrollSettled = _scrollSlide.Step(dt);
+        if (scrollSettled) _scrollSlide.JumpTo(0);
+        Stage.RenderTransform = new TranslateTransform(_scrollSlide.Value, 0);
+
         var pegsSettled = true;
         foreach (var peg in _ordered)
         {
@@ -699,8 +721,8 @@ public partial class LineWindow : Window
             ApplyRegion();
         }
 
-        // 滑入/滑出停稳还不算完：还有任何相框在摆，就要继续 tick。
-        if (slideSettled && pegsSettled)
+        // 滑入/滑出停稳还不算完：还有任何相框在摆、或滚动过渡没停，就要继续 tick。
+        if (slideSettled && pegsSettled && scrollSettled)
         {
             ApplyRegion(); // 落点可能只差不到半个像素，收尾再对齐一次
             _ticker.Stop();
@@ -722,6 +744,27 @@ public partial class LineWindow : Window
         _spring.Target = 0;
         StartTicking();
         StartCursorWatch();
+
+        // 呼出时让绳子上的相框轻轻晃一下（幅度小、方向交错），
+        // 像突然被拉起来的晾衣绳带动了挂在上面的衣服。
+        PlayRevealSway();
+    }
+
+    /// <summary>
+    /// 条子从屏顶滑下来时，给每个相框一个很小的初始摆角，方向左右交错，
+    /// 幅度只有挂新图时的一半左右——目的是"被带动的余韵"，不是喧宾夺主。
+    /// 之后靠同一个 penduluem 自然衰减停住。
+    /// </summary>
+    private void PlayRevealSway()
+    {
+        if (_ordered.Count == 0) return;
+
+        for (var i = 0; i < _ordered.Count; i++)
+        {
+            // 交错方向：偶数向右、奇数向左，视觉上像整条绳被晃了一下。
+            var dir = i % 2 == 0 ? 1 : -1;
+            _ordered[i].PlayRevealSway(dir);
+        }
     }
 
     /// <summary>
@@ -914,7 +957,26 @@ public partial class LineWindow : Window
         if (_closed) return;
         var before = _viewport.Offset;
         _viewport.ScrollBy(delta);
-        if (_viewport.Offset != before) RebuildPegs();
+        if (_viewport.Offset == before) return;
+
+        // 滚动也跟着走一小段过渡动画：先把整排相框往滚动方向的**反方向**滑出一点，
+        // 再重建视口并滑回原位。方向 d = 新 offset - 旧 offset（1=往后看，-1=往前看），
+        // 内容应该往左滑（d>0），所以位移取 -d * 一段距离。
+        var d = _viewport.Offset > before ? 1 : -1;
+        PlayScrollSlide(-d);
+        RebuildPegs();
+    }
+
+    /// <summary>
+    /// 滚动过渡：给 Stage 一个短促的横向位移再弹回。
+    /// 用一个独立的 spring，和条子本身的滑动弹簧互不干扰。
+    /// </summary>
+    private void PlayScrollSlide(int direction)
+    {
+        _scrollSlide.JumpTo(direction * ScrollSlideDistance);
+        _scrollSlide.Target = 0;
+        _scrollSlideStart = Environment.TickCount64;
+        StartTicking();
     }
 
     /// <summary>当前鼠标在窗口内的 DIP 坐标是否落在允许滚动的绳带 y 范围。</summary>

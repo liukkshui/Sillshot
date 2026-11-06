@@ -33,11 +33,14 @@ public partial class PegView : UserControl
 
     private const int LongPressMilliseconds = 550;
 
-    /// <summary>挂上时的起始摆角（弧度）。真实单摆用弧度。≈ -24°。</summary>
-    private const double DropStartRadians = -Math.PI / 7.5;   // -24°
+    /// <summary>挂上时的起始摆角（弧度）。真实单摆用弧度。约 -15°——调小以免晃得太夸张。</summary>
+    private const double DropStartRadians = -Math.PI / 12;
+
+    /// <summary>条子呼出时给相框的轻微初始摆角（约 4.5°），只做"被带动的余韵"。</summary>
+    private const double RevealStartRadians = Math.PI / 40;
 
     /// <summary>挂上时的初始角速度（弧度/秒），给摆动一点"被甩上去"的惯性。</summary>
-    private const double DropKickRadiansPerSec = 1.1;
+    private const double DropKickRadiansPerSec = 0.75;
 
     /// <summary>摆动允许达到的最大角度（度）。region 留白按它算，改大要同步。</summary>
     public const double MaxSwayAngle = 30;
@@ -67,7 +70,7 @@ public partial class PegView : UserControl
 
     // 真实单摆：长度 1.3、阻尼 0.32（欠阻尼），挂上新图后真实来回晃好几下才停。
     // 起手再加一点角速度，让单摆有"被挂上时甩了一下"的惯性，而不是纯从静止回落。
-    private readonly Pendulum _pendulum = new(-0.42, 0.9, 1.3, 0.32) { Gravity = 9.81 };
+    private readonly Pendulum _pendulum = new(-0.26, 0.6, 1.3, 0.30) { Gravity = 9.81 };
 
     // 往下拽的弹簧：独立于摆动。故意做软（刚性低、阻尼小），拉下去有"被重物坠着"的手感，
     // 松手回弹时也会稍微冲过原位再落回。
@@ -227,6 +230,10 @@ public partial class PegView : UserControl
         Frame.Height = frameHeight;
         Width = frameWidth + ShadowSide * 2;
         Height = FrameTop + frameHeight + ShadowBottom;
+
+        // 图片的圆角裁剪矩形必须按实际尺寸设。XAML 里 RectangleGeometry 的 Rect 默认 0×0，
+        // 不设就整张图被裁没（相框变全透明）；设错了又会漏出方角顶在圆角边框上的白边。
+        PreviewClip.Rect = new Rect(0, 0, frameWidth, frameHeight);
 
         // 旋转轴 = 夹子中心（绳子穿过的位置），否则摆动时夹子会从绳子上滑开。
         Body.RenderTransformOrigin = new Point(0.5, (ClipTop + ClipHeight / 2) / Height);
@@ -688,6 +695,19 @@ public partial class PegView : UserControl
     }
 
     public void Nudge(double velocity) => _pendulum.Kick(velocity);
+
+    /// <summary>
+    /// 条子从屏顶滑下来时，让相框轻轻晃一下（方向由调用方交错给定）。
+    /// 幅度很小（RevealStartRadians），只做"被绳子带动"的余韵，不喧宾夺主。
+    /// </summary>
+    public void PlayRevealSway(int direction)
+    {
+        _pendulum.SetState(direction * RevealStartRadians, 0);
+        Sway.Angle = _pendulum.Theta * 180 / Math.PI;
+        UpdateShadowFromSway(Sway.Angle);
+        _settled = false;
+        AnimationNeeded?.Invoke();
+    }
 
     /// <summary>
     /// 推进一帧：摆动（真实单摆）+ 下拽（弹簧）都算，再把值写进视觉。

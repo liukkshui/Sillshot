@@ -12,9 +12,12 @@
             </TransformGroup>
         </Grid.RenderTransform>
 
-        <!-- 相框：内描边 + 玻璃感底 + 图片。阴影由 code-behind 按"悬浮高度"实时调。 -->
-        <Border x:Name="Frame" CornerRadius="10" Background="#1FFFFFFF"
-                BorderBrush="#22FFFFFF" BorderThickness="1"
+        <!-- 相框：图片本身就是主视觉，框只做 1px 极淡描边定位。
+             之前那层半透明白底（#1FFFFFFF）+ Margin=3 会在浅色桌面上露出亮带，
+             截图里图片右侧的高光条就是它。现在背景全透明、图片铺满，
+             并且给 Frame 自己的 Image 加圆角裁剪，避免方角压在圆角上出锯齿亮边。 -->
+        <Border x:Name="Frame" CornerRadius="8" Background="Transparent"
+                BorderBrush="#2AFFFFFF" BorderThickness="1"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0">
             <Border.Effect>
                 <DropShadowEffect x:Name="FrameShadow"
@@ -22,8 +25,17 @@
                                   Opacity="0.35" Color="Black" Direction="270"/>
             </Border.Effect>
             <Grid>
-                <Image x:Name="Preview" Stretch="UniformToFill" Margin="3"/>
-                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
+                <!-- 图片铺满相框，并裁成圆角：否则方角图片会压在圆角边框上，
+                     在右边/下边露出那圈 1px 白边（截图里那条"高光条"就是它）。
+                     Rect 由 code-behind 按实际尺寸设置（XAML 里写死会裁没整张图）。 -->
+                <Border CornerRadius="8" ClipToBounds="True">
+                    <Image x:Name="Preview" Stretch="UniformToFill" Margin="0">
+                        <Image.Clip>
+                            <RectangleGeometry x:Name="PreviewClip" RadiusX="8" RadiusY="8"/>
+                        </Image.Clip>
+                    </Image>
+                </Border>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,6"
                         Background="#66000000" CornerRadius="5" Padding="4,1,4,1">
                     <TextBlock x:Name="SizeLabel" Text="0×0" FontFamily="Microsoft YaHei UI"
                                FontSize="11" Foreground="#FFFFFF" IsHitTestVisible="False"/>

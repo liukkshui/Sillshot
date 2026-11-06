@@ -90,25 +90,12 @@ public static class ShotDragService
 
             var data = new DataObject();
 
-            // 文本便笺：拖纯文本 + （可选的）临时 .txt 文件；不参与图片逻辑。
+            // 文本便笺：只拖纯文本（CF_UNICODETEXT）。
+            // 不生成临时 .txt —— 拖进任何输入框/聊天框都会变成真正的文字粘贴；
+            // 代价是拖到桌面/资源管理器不会落成文件（它们只接受 CF_HDROP）。
             if (shot.Kind == ShotKind.Text)
             {
-                var text = shot.Text ?? string.Empty;
-                data.SetText(text);
-
-                if (allowTempFile)
-                {
-                    try
-                    {
-                        shot.TempPath ??= WriteTextTemp(text);
-                        data.SetFileDropList(new StringCollection { shot.TempPath });
-                    }
-                    catch (Exception ex)
-                    {
-                        // 缓存目录不可写（沙箱/权限）时退回只拖文本，不能连拖都拖不动。
-                        Log.Error($"写拖拽临时 .txt 失败，退回只拖文本 shot={shot.Id}", ex);
-                    }
-                }
+                data.SetText(shot.Text ?? string.Empty);
 
                 var textEffects = DragDrop.DoDragDrop(source, data, DragDropEffects.Copy);
                 Log.Info($"拖出结束(文本) shot={shot.Id} effects={textEffects}");
