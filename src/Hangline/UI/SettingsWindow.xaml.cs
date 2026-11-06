@@ -36,10 +36,15 @@ public partial class SettingsWindow : Window
         CaptureKey.Text = settings.HotkeyCapture;
         ToggleKey.Text = settings.HotkeyToggleLine;
         MaxShots.Value = settings.MaxShots;
+        VisibleCount.Value = settings.VisibleCount;
+        ClearHours.Text = settings.ClearHours.ToString();
         Ttl.Text = settings.TtlMinutes.ToString();
         MaxShots.ValueChanged += (_, _) =>
             MaxShotsLabel.Text = $"绳上最多保留：{(int)MaxShots.Value} 张";
         MaxShotsLabel.Text = $"绳上最多保留：{settings.MaxShots} 张";
+        VisibleCount.ValueChanged += (_, _) =>
+            VisibleCountLabel.Text = $"绳上同时显示：{(int)VisibleCount.Value} 张";
+        VisibleCountLabel.Text = $"绳上同时显示：{settings.VisibleCount} 张";
 
         LineColor.SelectedIndex = IndexOf(settings.LineColorMode);
         UpdateLineColorHint();
@@ -66,6 +71,8 @@ public partial class SettingsWindow : Window
             HotkeyCapture = CaptureKey.Text.Trim(),
             HotkeyToggleLine = ToggleKey.Text.Trim(),
             MaxShots = (int)MaxShots.Value,
+            VisibleCount = (int)VisibleCount.Value,
+            ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,
             TtlMinutes = int.TryParse(Ttl.Text.Trim(), out var t) ? Math.Clamp(t, 0, 1440) : _settings.TtlMinutes,
             WriteTempFiles = _settings.WriteTempFiles,
             LaunchAtLogin = _settings.LaunchAtLogin,

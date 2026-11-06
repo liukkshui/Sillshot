@@ -9,8 +9,13 @@
         <TextBlock Text="显示/隐藏热键" Margin="0,0,0,4"/>
         <TextBox x:Name="ToggleKey" Padding="6" Margin="0,0,0,14"/>
         <TextBlock x:Name="MaxShotsLabel" Margin="0,0,0,4"/>
-        <Slider x:Name="MaxShots" Minimum="5" Maximum="50"
+        <Slider x:Name="MaxShots" Minimum="5" Maximum="500"
                 TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"/>
+        <TextBlock x:Name="VisibleCountLabel" Margin="0,0,0,4"/>
+        <Slider x:Name="VisibleCount" Minimum="1" Maximum="20"
+                TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"/>
+        <TextBlock Text="自动清除间隔（小时，0 = 禁用）" Margin="0,0,0,4"/>
+        <TextBox x:Name="ClearHours" Padding="6" Margin="0,0,0,14"/>
         <TextBlock Text="自动清理（分钟，0 = 不清理）" Margin="0,0,0,4"/>
         <TextBox x:Name="Ttl" Padding="6" Margin="0,0,0,14"/>
 
