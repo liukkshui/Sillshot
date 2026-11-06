@@ -5,3 +5,5 @@ dist/
 .vs/
 TestResults/
 dist-clean/
+dist-clean/
+dist-selfcontained/
