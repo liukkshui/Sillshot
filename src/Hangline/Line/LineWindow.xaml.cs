@@ -56,10 +56,15 @@ public partial class LineWindow : Window
     private readonly RopeVisual _rope = new() { IsHitTestVisible = false };
     private readonly Spring _spring = new(-LineHeight) { Target = -LineHeight, Damping = 16 };
 
-    /// <summary>滚动过渡的横向弹簧：与条子滑动互不干扰，只负责 Stage 那一下回弹。</summary>
+    /// <summary>滚动过渡的横向弹簧：与条子滑动互不干扰，只负责相框那一下回弹。</summary>
     private readonly Spring _scrollSlide = new(0) { Damping = 14, Stiffness = 150 };
     private long _scrollSlideStart;
+
+    /// <summary>整排相框的过渡位移量（DIP）：越大越"跳"，越小越"滑"。</summary>
     private const double ScrollSlideDistance = 46;
+
+    /// <summary>新进视口的相框的入场偏移（DIP）：从一侧轻滑进来，避免凭空闪现。</summary>
+    private const double ScrollEnterDistance = 28;
     private readonly DispatcherTimer _ticker;
     private readonly DispatcherTimer _retractTimer;
     private readonly ShelfScroll _shelf;
@@ -702,10 +707,14 @@ public partial class LineWindow : Window
         var slideSettled = _spring.Step(dt);
         Slide.Y = _spring.Value;
 
-        // 滚动过渡：Stage 横向滑一下再弹回。
+        // 滚动过渡：只让**相框**横向滑一下，绳子保持不动。
+        // 之前把 RenderTransform 加在 Stage 上，而绳子是 Stage 的子元素，
+        // 于是整条绳跟着一起平移，视觉上像绳子被拖着走，很别扭。
         var scrollSettled = _scrollSlide.Step(dt);
         if (scrollSettled) _scrollSlide.JumpTo(0);
-        Stage.RenderTransform = new TranslateTransform(_scrollSlide.Value, 0);
+        var entering = DecayEnterOffsets();
+        ApplyScrollOffset(_scrollSlide.Value);
+        if (entering) scrollSettled = false;   // 还有相框没滑到位，继续 tick
 
         var pegsSettled = true;
         foreach (var peg in _ordered)
@@ -733,11 +742,17 @@ public partial class LineWindow : Window
     public void SlideIn()
     {
         if (_closed) return;
+
+        // 用 IsOpen 判断"是不是真的从收起状态重新展开"。
+        // 不能用 IsVisible：SlideOut 只是把窗口滑出屏幕、并没有 Hide()，
+        // 所以收起后 IsVisible 依然是 true —— 用它判断会让每次呼出都被当作
+        // "已经展开着"，于是永远不播摆动（那正是"呼出没有摇摆"的原因）。
+        var wasRetracted = !IsOpen;
+
         IsOpen = true;
         _openedAtTick = Environment.TickCount64;   // 重新给宽限期
 
         // 采样必须在条子还不可见时做：否则抓到的是自己的绳子/相框，亮度就错了。
-        // 已经可见（重复 SlideIn）时沿用上一次的配色，不去重新测量。
         if (!IsVisible) RefreshForegroundForDesktop();
 
         if (!IsVisible) Show();
@@ -745,9 +760,10 @@ public partial class LineWindow : Window
         StartTicking();
         StartCursorWatch();
 
-        // 呼出时让绳子上的相框轻轻晃一下（幅度小、方向交错），
-        // 像突然被拉起来的晾衣绳带动了挂在上面的衣服。
-        PlayRevealSway();
+        // 「再次呼出时重新加载物理动画」：只有从收起状态重新展开才给相框起摆。
+        // 若上一轮本来就没收起（鼠标贴在顶边反复触发 Hotspot），重复给所有相框
+        // 重置摆角会让物理引擎反复从零积分 —— 那既抖又白烧 CPU，正是卡顿的来源。
+        if (wasRetracted) PlayRevealSway();
     }
 
     /// <summary>
@@ -824,6 +840,11 @@ public partial class LineWindow : Window
         // 收起是明确的用户指令，同时撤销任何挂起的自动收起，避免动画期间再被 tick 误拽。
         _retractTimer.Stop();
         _cursorWatch.Stop();
+
+        // 「自动收起时立刻暂停」：条子正在滑出屏幕，没人在看相框晃，
+        // 继续积分只是白烧 CPU（频繁收起+呼出时这就是顿挫的来源）。
+        // 直接把摆动冻结；下次展开由 PlayRevealSway 重新加载。
+        foreach (var peg in _ordered) peg.FreezeSway();
     }
 
     /// <summary>
@@ -959,17 +980,25 @@ public partial class LineWindow : Window
         _viewport.ScrollBy(delta);
         if (_viewport.Offset == before) return;
 
-        // 滚动也跟着走一小段过渡动画：先把整排相框往滚动方向的**反方向**滑出一点，
-        // 再重建视口并滑回原位。方向 d = 新 offset - 旧 offset（1=往后看，-1=往前看），
-        // 内容应该往左滑（d>0），所以位移取 -d * 一段距离。
-        var d = _viewport.Offset > before ? 1 : -1;
-        PlayScrollSlide(-d);
+        // **先重建视口，再起过渡位移**。顺序不能反：
+        // 如果先起动画再重建，位移作用的还是即将被销毁的旧相框，新相框凭空出现、
+        // 旧相框带着位移消失 —— 这就是"频繁滚动时卡住不显示"的来源。
         RebuildPegs();
+
+        // 方向 d = 新 offset - 旧 offset（1=往后看，-1=往前看）。
+        // 内容应该往滚动方向的反方向滑一下，所以位移取 -d * 一段距离。
+        var d = _viewport.Offset > before ? 1 : -1;
+
+        // 新进视口的相框各自带一个同方向的入场偏移，逐帧收敛到 0（滑入而不是闪现）。
+        foreach (var peg in _ordered) peg.EnterOffset = -d * ScrollEnterDistance;
+
+        PlayScrollSlide(-d);
     }
 
     /// <summary>
-    /// 滚动过渡：给 Stage 一个短促的横向位移再弹回。
+    /// 滚动过渡：给整排相框一个短促的横向位移再弹回。
     /// 用一个独立的 spring，和条子本身的滑动弹簧互不干扰。
+    /// 位移只写到 PegView 的 Canvas.Left，绳子完全不动。
     /// </summary>
     private void PlayScrollSlide(int direction)
     {
@@ -977,6 +1006,38 @@ public partial class LineWindow : Window
         _scrollSlide.Target = 0;
         _scrollSlideStart = Environment.TickCount64;
         StartTicking();
+    }
+
+    /// <summary>
+    /// 把滚动位移 + 入场偏移写到每个相框的 Canvas.Left 上（叠在 LayoutPegs 算出的基础位置之上）。
+    /// 只碰相框，不碰 Stage，也不碰绳子 —— 这是"绳子不跟着滚"的关键。
+    /// </summary>
+    private void ApplyScrollOffset(double offset)
+    {
+        foreach (var peg in _ordered)
+        {
+            var bodyWidth = peg.FrameBounds.Width;
+            var bodyLeft = peg.CenterX - bodyWidth / 2;
+            var padLeft = (peg.Width - bodyWidth) / 2;
+            Canvas.SetLeft(peg, bodyLeft - padLeft + offset + peg.EnterOffset);
+        }
+        ApplyRegion();
+    }
+
+    /// <summary>
+    /// 入场偏移逐帧收敛到 0（每帧衰减 55%），让滚动进来的相框有个短促的滑入，
+    /// 而不是凭空闪现。返回 true 表示还有相框没到位（ticker 要继续跑）。
+    /// </summary>
+    private bool DecayEnterOffsets()
+    {
+        var any = false;
+        foreach (var peg in _ordered)
+        {
+            if (Math.Abs(peg.EnterOffset) < 0.5) { peg.EnterOffset = 0; continue; }
+            peg.EnterOffset *= 0.45;
+            any = true;
+        }
+        return any;
     }
 
     /// <summary>当前鼠标在窗口内的 DIP 坐标是否落在允许滚动的绳带 y 范围。</summary>

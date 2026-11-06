@@ -37,7 +37,14 @@ public partial class PegView : UserControl
     private const double DropStartRadians = -Math.PI / 12;
 
     /// <summary>条子呼出时给相框的轻微初始摆角（约 4.5°），只做"被带动的余韵"。</summary>
+    /// <summary>呼出时的初始摆角（约 4.5°）。只做"被绳子带动"的余韵，不喧宾夺主。</summary>
     private const double RevealStartRadians = Math.PI / 40;
+
+    /// <summary>
+    /// 呼出时的初始角速度。只给角度会让相框单边回落到 0、看不出"晃"；
+    /// 配一个角速度才有来回摆动的感觉。
+    /// </summary>
+    private const double RevealKickRadiansPerSec = 0.35;
 
     /// <summary>挂上时的初始角速度（弧度/秒），给摆动一点"被甩上去"的惯性。</summary>
     private const double DropKickRadiansPerSec = 0.75;
@@ -94,6 +101,12 @@ public partial class PegView : UserControl
 
     /// <summary>由 LineWindow.LayoutPegs 写入的绳子锚点 X（DIP）。</summary>
     public double CenterX { get; set; }
+
+    /// <summary>
+    /// 滚动时新进视口的相框的入场横向偏移（DIP）。由 LineWindow 逐帧衰减到 0；
+    /// 只作用于这个相框，绳子不受影响。
+    /// </summary>
+    public double EnterOffset { get; set; }
 
     /// <summary>相框本体相对 PegView 的矩形；命中测试/拖拽都以它为准。</summary>
     public Rect FrameBounds
@@ -702,11 +715,26 @@ public partial class PegView : UserControl
     /// </summary>
     public void PlayRevealSway(int direction)
     {
-        _pendulum.SetState(direction * RevealStartRadians, 0);
+        _pendulum.SetState(direction * RevealStartRadians, direction * RevealKickRadiansPerSec);
         Sway.Angle = _pendulum.Theta * 180 / Math.PI;
         UpdateShadowFromSway(Sway.Angle);
         _settled = false;
         AnimationNeeded?.Invoke();
+    }
+
+    /// <summary>
+    /// 立刻停在当前摆角归零、清掉角速度（不跑动画）。
+    /// 条子收起时调用：那之后没人看它晃，继续积分只是白烧 CPU；
+    /// 再次展开时由 PlayRevealSway 重新加载，所以不需要保留状态。
+    /// </summary>
+    public void FreezeSway()
+    {
+        _pendulum.SetState(0, 0);
+        _pullSpring.JumpTo(0);
+        Pull.Y = 0;
+        Sway.Angle = 0;
+        UpdateShadowFromSway(0);
+        _settled = true;
     }
 
     /// <summary>
