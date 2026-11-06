@@ -42,4 +42,17 @@ public sealed class Pendulum
     }
 
     public void Kick(double v) => Omega += v;
+
+    /// <summary>设定摆角（弧度）。摆动起点由 UI 在每次"挂上新图"时用它复位。</summary>
+    public void SetTheta(double radians) => Theta = radians;
+
+    /// <summary>设定角速度（弧度/秒）。</summary>
+    public void SetOmega(double omega) => Omega = omega;
+
+    /// <summary>同时设定摆角与角速度（弧度）。一次性复位到新的起始状态。</summary>
+    public void SetState(double theta, double omega)
+    {
+        Theta = theta;
+        Omega = omega;
+    }
 }

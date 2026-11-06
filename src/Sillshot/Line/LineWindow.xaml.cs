@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Sillshot.Core;
+using Sillshot.Core.Physics;
 using Sillshot.Diagnostics;
 using Sillshot.Interop;
 using Sillshot.Services;
@@ -396,16 +397,25 @@ public partial class LineWindow : Window
         var spacing = _ordered.Count > 1 ? Math.Min(maxSpacing, usable / (_ordered.Count - 1)) : 0;
 
         var centers = new List<double>(_ordered.Count);
+        // 悬垂：挂载越多（weight 越大）绳子中段坠得越狠。所有挂载点按各自 x 用 SagAt
+        // 求 y 下坠，相框夹子中心和绳子折点同步下移，视觉上"绳子坠着相框一起沉"。
+        var weight = _store.Shots.Count;
+        var maxSag = SuspensionLine.MaxSag(width, weight, baseSag: 10, capacity: 100);
+        var sags = new double[_ordered.Count];
         for (var i = 0; i < _ordered.Count; i++)
         {
             var center = side + maxPeg / 2 + i * spacing;
             centers.Add(center);
             _ordered[i].CenterX = center;
             Canvas.SetLeft(_ordered[i], center - _ordered[i].Width / 2);
-            Canvas.SetTop(_ordered[i], 14);
+
+            // 该相框相对绳带水平位置的下坠量（抛物线：两端 0、中心最深）。
+            sags[i] = SuspensionLine.SagAt(width / 2, maxSag, width, center);
+            // 相框整体下沉：夹子锚点（PegView 内 16）要落在下沉后的绳子上 → 原 14 + sag。
+            Canvas.SetTop(_ordered[i], 14 + sags[i]);
         }
 
-        _rope.Layout(width, centers);
+        _rope.Layout(width, centers, sags);
         UpdateChrome();
         ApplyRegion();
         LogPegLayout(width);
