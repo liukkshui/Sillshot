@@ -356,7 +356,7 @@ public partial class EditorOverlay : Window
     // ---------------- 箭头头型 / 线型循环（v0.4.1 Task 11） ----------------
 
     /// <summary>
-    /// 头型循环顺序：**只放本任务实现的 6 种**（占位头型不进 UI——
+    /// 头型循环顺序：**只放真实实现的 8 种**（占位头型不进 UI——
     /// 点一下换到"渲染时退化成箭头"的占位项，用户会以为按钮坏了）。
     ///
     /// 顺序按"外观差异"排，相邻两项一眼能看出区别：
@@ -458,7 +458,7 @@ public partial class EditorOverlay : Window
 
     private void SelectArrowhead(ArrowheadKind kind)
     {
-        // 占位头型收归成 Arrow：按钮永远只显示真实支持的 6 种之一，不谎报能力。
+        // 占位头型收归成 Arrow：按钮永远只显示真实支持的 8 种之一，不谎报能力。
         _arrowhead = ArrowheadGeometry.Normalize(kind);
         BtnArrowhead.Content = ArrowheadGlyph(_arrowhead);
         BtnArrowhead.ToolTip = $"箭头头型：{ArrowheadName(_arrowhead)}（点击切换）";

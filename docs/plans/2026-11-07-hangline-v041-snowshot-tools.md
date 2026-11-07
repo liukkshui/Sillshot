@@ -322,8 +322,14 @@ Diamond/DiamondOutline/Crowfoot*/IndentedTriangle）+ 3 种线型（Solid/Dashed
 
 ## 自检记录
 
-- **参考实现覆盖**：23 工具（Task 3-11 覆盖全部；Task 11 的 14 种箭头头可先做 6 种）；
-  窗口嗅探（Task 1-2）。
+- **参考实现覆盖（v0.4.1 交付后校正）**：`docs/snowshot-reference.md` 的参考表实为
+  **22 项**（原文标题误写「23」，表只有 22 行）。本轮**独立落地 20 项**（`Shape` 拆成
+  矩形/椭圆/菱形/思考气泡 4 个按钮，`Eraser` 拆成矩形/画笔擦除 2 个），
+  加上 `Line`（以 `ArrowheadKind.None`「无头」状态提供，数学上等价直线）。
+  **未落地 1 项**：`Select`（选中/移动已有标注）—— 它需要给全部标注类加可变副本 +
+  给 `UndoStack` 加 `Replace` 语义 + 命中测试 + 拖拽手柄，与本计划「不重构内核」的
+  架构约束冲突，归 v0.4.2。**故原「Task 3-11 覆盖全部」的断言是错的，已修正**。
+  窗口嗅探（Task 1-2）已交付。
 - **不做的**：手绘笔触（Architect/Artist/Cartoonist）、AutoFilter 的智能识别（依赖
   原生视觉模型）、SmartErase / RestoreBackground（同上）。这些在计划里明确排除，
   不写成 TBD。
