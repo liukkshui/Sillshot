@@ -82,7 +82,9 @@ public sealed class SerialNumberAnnotation : Annotation
         {
             dc.PushTransform(new TranslateTransform(ox, oy));
             dc.PushTransform(new ScaleTransform(scale, scale));
-            Draw(dc);                       // 同一份几何，同一套参数
+            // 预览只画徽章本身，不知道也不需要原图边界（本类用不到 imageBounds），
+            // 传 Rect.Empty 明确表示"没有图像范围信息"，不许凭空猜一个大小。
+            Draw(dc, Rect.Empty);           // 同一份几何，同一套参数
             dc.Pop();                       // ScaleTransform
             dc.Pop();                       // TranslateTransform
         }
@@ -90,7 +92,7 @@ public sealed class SerialNumberAnnotation : Annotation
         layer.Children.Add(new VisualHost(visual) { IsHitTestVisible = false });
     }
 
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         var r = _diameter / 2;
         var rect = new Rect(_centerX - r, _centerY - r, _diameter, _diameter);

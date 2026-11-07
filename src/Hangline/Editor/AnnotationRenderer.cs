@@ -43,10 +43,12 @@ public static class AnnotationRenderer
         using (var dc = visual.RenderOpen())
         {
             dc.DrawImage(mosaicApplied, new Rect(0, 0, w, h));
+            // 整张原图的矩形（原图像素坐标）。压暗整图 / 选区挖洞类标注需要它。
+            var imageBounds = new Rect(0, 0, w, h);
             foreach (var a in annotations)
             {
                 if (a is MosaicAnnotation) continue;   // 已经在像素层做过
-                a.Draw(dc);
+                a.Draw(dc, imageBounds);
             }
         }
 

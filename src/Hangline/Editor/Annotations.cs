@@ -21,8 +21,15 @@ public abstract class Annotation
     /// <summary>画到画布上（原点 + 缩放把原图坐标换算到画布坐标）。</summary>
     public abstract void Render(Canvas layer, double originX, double originY, double scale);
 
-    /// <summary>烘焙时画到 DrawingContext（坐标为原图像素）。</summary>
-    public abstract void Draw(DrawingContext dc);
+    /// <summary>
+    /// 烘焙时画到 DrawingContext（坐标为原图像素）。
+    ///
+    /// <paramref name="imageBounds"/> 是整张原图在**原图像素坐标**下的矩形
+    /// <c>(0, 0, PixelWidth, PixelHeight)</c>。多数标注（线、形状、文字、序号）用不到它，
+    /// 但「压暗整图、区域内挖洞」这类标注（高亮 / 聚光灯）必须知道图像边界——
+    /// 否则只能猜一个足够大的固定画布，画到图外就看不见，或者不小心压到图外。
+    /// </summary>
+    public abstract void Draw(DrawingContext dc, Rect imageBounds);
 
     protected static Brush BrushOf(Color c) => new SolidColorBrush(c);
 }
@@ -60,7 +67,7 @@ public sealed class RectAnnotation : Annotation
         layer.Children.Add(r);
     }
 
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         dc.DrawRoundedRectangle(null,
             new Pen(BrushOf(_color), 3), _rect, _radius, _radius);
@@ -120,7 +127,7 @@ public sealed class ArrowAnnotation : Annotation
         layer.Children.Add(poly);
     }
 
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         dc.DrawLine(new Pen(BrushOf(_color), 3), _from, _to);
 
@@ -176,7 +183,7 @@ public sealed class StrokeAnnotation : Annotation
         layer.Children.Add(poly);
     }
 
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         if (_points.Count < 2) return;
         var geo = new StreamGeometry();
@@ -239,7 +246,7 @@ public sealed class MosaicAnnotation : Annotation
     }
 
     /// <summary>像素化在烘焙阶段由 AnnotationRenderer 统一处理（它需要原图）。</summary>
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         // 空实现：见 AnnotationRenderer.PixelateBrush。
     }
@@ -285,7 +292,7 @@ public sealed class TextAnnotation : Annotation
         layer.Children.Add(tb);
     }
 
-    public override void Draw(DrawingContext dc)
+    public override void Draw(DrawingContext dc, Rect imageBounds)
     {
         var ft = new FormattedText(
             _text,
