@@ -53,6 +53,34 @@ public sealed class TileMotionOptions
 
     /// <summary>单侧最多保留多少个候选。</summary>
     public int MaxCandidates = 8;
+
+    /// <summary>
+    /// 单个 4×4 子块的均值差在多少以内算「这一块对上了」（0~255 的灰度级）。
+    /// 真实界面的重绘与抗锯齿差异通常是个位数到十几级，取 16 留出余量。
+    /// </summary>
+    public double InlierTolerance = 16.0;
+
+    /// <summary>
+    /// 冠军候选的**平均子块均值差**必须低于这个值，才算「真的对上了」。
+    /// 只看「在这对帧里相对最小」是不够的：滑动 SAD 对任意两帧都能滑到一个
+    /// 相对更小的位置；必须让绝对误差落到噪声量级，否则就是硬拼错误内容。
+    /// </summary>
+    /// <summary>
+    /// 冠军候选的**平均子块均值差**必须低于这个值，才算「真的对上了」。
+    /// 只看「在这对帧里相对最小」是不够的：滑动 SAD 对任意两帧都能滑到一个
+    /// 相对更小的位置；必须让绝对误差落到噪声量级，否则就是硬拼错误内容。
+    ///
+    /// 实测标定（200×400 合成帧）：真实对齐 err≈0.0；完全无关的随机内容 err≈7.1。
+    /// 取 4.0 能把两者干净分开，同时给真实界面重绘留出余量。
+    /// </summary>
+    public double MaxAlignmentError = 4.0;
+
+    /// <summary>
+    /// 参考帧的**纵向细节量**下限（相邻块行的平均绝对差，灰度级）。
+    /// 低于它说明纵向几乎没有纹理（纯色、大片空白），任何 dy 的误差都差不多，
+    /// 必须报「说不准」而不是挑一个最高分。
+    /// </summary>
+    public double MinVerticalDetail = 2.0;
 }
 
 /// <summary>
@@ -62,38 +90,47 @@ public sealed class TileMotionOptions
 /// 行哈希把横向结构压平了。低纹理页面（大片空白、细线条表格）行与行之间几乎无差别，
 /// 候选撞成一堆、<c>MinInlierShare</c> 全过不了，于是报 <c>NoOverlap</c>。
 ///
-/// 这里换成**二维块网格**：每块算一个「块内 4×4 子块均值哈希」，
-/// 相当于一个很小的描述子，对 ±几级重绘噪声不敏感。
+/// 这里换成**二维块网格**，并照搬 Snow Shot 的打分骨架
+/// （inlier_tiles / weighted_support / spatial_coverage / alignment_error / score）。
 /// **刻意不用 ORB**：orb.rs 81KB、含 FAST 角点 + BRIEF + 金字塔，
 /// 移植到 C# 是几千行且要调参。我们要的是它**打分与决策的骨架**，不是它的算子。
+///
+/// ── 一处刻意的偏离（实测依据见 task-S-report.md）──
+/// 简报原本写的是「块哈希精确相等 + 行差直方图」。探针实测发现这条路有个死结：
+/// 块网格行起点只能是 <see cref="TileMotionOptions.TileSize"/> 的整数倍，
+/// 于是精确哈希相等**只能**匹配「dy 恰为 TileSize 整数倍」的情况。
+/// 真实滚动的 dy 由滚轮标定决定，几乎从不落在 32 的倍数上
+/// （实测 dy=-100 时匹配块数 = 0，兜底等于完全不生效）。
+/// 因此匹配层改为「**块描述子的滑动 SAD**」：仍然切 tile、仍然用那三项打分，
+/// 但块窗口可以在**任意行起点**滑动，于是任意整数 dy 都有可评估误差。
+///
+/// 块描述子 = 块内 4×4 个子块各自的均值（共 16 个分量），
+/// 这是「块哈希」思路的连续化版本：保留块内的**纵向与横向结构**，
+/// 只用均值差比较，因此对 ±几级重绘噪声不敏感、又能按 1 行步长滑动。
+/// （**不能**把它退化成「整块单个均值」——那样纵向结构被抹平，
+/// 无关内容的块均值差会低到 1~2 级，会直接把噪声判成 Motion。实测踩过这个坑。）
 /// </summary>
 public static class TileMotionEstimator
 {
     /// <summary>块内子块划分的边长：4×4 = 16 个子块，构成一个很小的「描述子」。</summary>
     private const int SubTilesPerAxis = 4;
 
-    /// <summary>块哈希里每个子块均值按这个量化粒度归并，抵消 ±几级重绘噪声。</summary>
-    private const int ToneQuantum = 8;
-
     /// <summary>纵向空间覆盖度分几带统计（对应 Snow Shot 的 spatial_coverage）。</summary>
     private const int CoverageBands = 4;
-
-    /// <summary>置信度低于这个值时算「说不准」（而不是「没动」）。</summary>
-    private const double IndeterminateFloor = 0.30;
 
     /// <summary>打分权重：刻意写死在这里，是刻意的简化。</summary>
     private const double SupportWeight = 0.50;
     private const double CoverageWeight = 0.35;
     private const double ErrorWeight = 0.15;
 
-    /// <summary>判断「两帧块哈希序列完全相同」时容忍的差异块数（重绘噪声）。</summary>
-    private const int IdenticalTolerance = 0;
+    /// <summary>误差量程：把平均子块均值差归一化到 0~1（超过就算最差）。</summary>
+    private const double ErrorScale = 64.0;
 
     /// <summary>
-    /// 每个参考块平均允许多少个「同哈希」匹配才还认为块描述子有区分度。
-    /// 超过这个值说明哈希撞得太多（低纹理页面），此时挑最高分等于随机选位移。
+    /// 冠军候选至少要领先亚军这么多分，才认为块描述子有区分度。
+    /// 低于这个差距说明好几个 dy 都「匹配得很好」，挑最高分等于随机选位移。
     /// </summary>
-    private const double AmbiguityLimit = 2.0;
+    private const double SeparationMargin = 0.10;
 
     /// <summary>
     /// 估计 <paramref name="prev"/> → <paramref name="cur"/> 的竖直位移。
@@ -104,130 +141,164 @@ public static class TileMotionEstimator
         int ignoreRightPixels, int ignoreTopRows, TileMotionOptions? options)
     {
         var opt = options ?? new TileMotionOptions();
-        var indeterminate = new MotionEstimate(
-            MotionOutcome.Indeterminate, 0, 0.0, 0, 0, Array.Empty<MotionCandidate>());
+        var none = Array.Empty<MotionCandidate>();
 
-        if (width <= 0) return indeterminate;
+        if (width <= 0) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
         var stride = width * 4;
-        if (stride <= 0) return indeterminate;
+        if (stride <= 0) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
-        var h = prev.Length / stride;
-        if (h <= 0) return indeterminate;
-        if (cur.Length / stride < h) h = cur.Length / stride;
-        if (h <= 0) return indeterminate;
+        var h = Math.Min(prev.Length / stride, cur.Length / stride);
+        if (h <= 0) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
         var tile = opt.TileSize;
-        if (tile <= 0) return indeterminate;
+        if (tile <= 0) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
+
+        var sub = tile / SubTilesPerAxis;
+        if (sub <= 0) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
         var usableWidth = ignoreRightPixels > 0 && width > ignoreRightPixels
             ? width - ignoreRightPixels
             : width;
-        if (usableWidth < 1) return indeterminate;
+        if (usableWidth < tile) return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
         var topRows = Math.Clamp(ignoreTopRows, 0, h);
+        if (h - topRows < tile)
+            return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
-        // ── 1. 切块：两帧各建一张块哈希网格 ──
-        var grid = BuildTileGrid(prev, stride, width, usableWidth, h, topRows, tile, out var cols, out var rows);
-        if (cols <= 0 || rows <= 0 || grid.Length == 0) return indeterminate;
+        // 横向按 tile 切成段；每段内再按 sub 切成 4 个子块列。
+        var segCols = usableWidth / tile;
+        var rows = (h - topRows) / tile;
+        if (segCols <= 0 || rows <= 0)
+            return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, 0, 0, none);
 
-        var curGrid = BuildTileGrid(cur, stride, width, usableWidth, h, topRows, tile, out var curCols, out var curRows);
-        if (curCols != cols || curRows != rows) return indeterminate;
-
-        var referenceTiles = grid.Length;
+        var subCols = segCols * SubTilesPerAxis;
+        var referenceTiles = rows * segCols;
 
         // 参考块太少（极小的截图）→ 说不准，而不是「没动」。
-        if (referenceTiles < 4 || grid.Length == curGrid.Length && curGrid.Length < 4)
+        if (referenceTiles < 4)
+            return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, none);
+
+        // ── 1. 预计算：每行「横向子块列」的绿通道均值，再做纵向前缀和 ──
+        // 之后「任意行起点、任意子块」的均值都是 O(1) 查询，
+        // 于是 dy 可以按 1 行步长滑动，不受 tile 网格整数倍限制。
+        var prevPrefix = BuildCellPrefix(prev, stride, subCols, usableWidth, h);
+        var curPrefix = BuildCellPrefix(cur, stride, subCols, usableWidth, h);
+        if (prevPrefix is null || curPrefix is null)
+            return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, none);
+
+        // ── 2. 两帧完全相同 → NoMotion（这是 NoMotion 的**唯一**正当用法）──
+        // 顺序很重要：必须在「找不到候选」之前判，
+        // 但也不能反过来把「匹配不上」说成 NoMotion（那正是本次要修的病根）。
+        if (DescriptorsMatch(prevPrefix, curPrefix, subCols, segCols, sub, tile, topRows, rows))
         {
             return new MotionEstimate(
-                MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, Array.Empty<MotionCandidate>());
+                MotionOutcome.NoMotion, 0, 1.0, referenceTiles, referenceTiles, none);
         }
 
-        // ── 2. 匹配：统计所有「相同哈希」对的块行差，做直方图（桶宽 = TileSize）──
-        // 整数网格决定了粗粒度只能是 TileSize 的倍数，精修交给 AlignmentRefiner。
-        //
-        // 注意这里必须按**参考块**去重：一个参考块可能同时撞上 cur 里的好几个块
-        // （一对多）。若按「匹配对数」计数，SupportShare 会算出大于 1 的荒谬值，
-        // 而且哈希碰撞越多、分数反而越高——低纹理页面会被这个偏差直接带沟里。
-        // Snow Shot 的 inlier_tiles 也是块的**个数**，不是一个对数。
-        var bucketInliers = new Dictionary<int, HashSet<int>>();
-        var bucketBands = new Dictionary<int, HashSet<int>>();
-
-        var matchedRefTiles = 0;
-        var ambiguousPairs = 0;
-
-        var curIndex = new Dictionary<ulong, List<int>>(curGrid.Length);
-        for (var i = 0; i < curGrid.Length; i++)
-        {
-            var list = curIndex.TryGetValue(curGrid[i], out var existing) ? existing : new List<int>();
-            if (list.Count == 0) curIndex[curGrid[i]] = list;
-            list.Add(i);
-        }
-
-        for (var i = 0; i < grid.Length; i++)
-        {
-            var matches = curIndex.TryGetValue(grid[i], out var hits) ? hits : null;
-            if (matches is null) continue;
-
-            matchedRefTiles++;
-            ambiguousPairs += matches.Count;
-
-            var prevRow = i / cols;
-            foreach (var j in matches)
-            {
-                var curRow = j / cols;
-                var dy = (prevRow - curRow) * tile;
-                if (dy == 0) continue;   // 同位置重合，对「位移」没有信息量
-
-                var inliers = bucketInliers.TryGetValue(dy, out var s) ? s : new HashSet<int>();
-                if (inliers.Count == 0) bucketInliers[dy] = inliers;
-                inliers.Add(i);
-
-                // 空间覆盖：按「块在参考帧里的纵向位置」归到 4 带，统计每带有多少匹配块。
-                var band = Math.Min(CoverageBands - 1, prevRow * CoverageBands / Math.Max(1, rows));
-                var bands = bucketBands.TryGetValue(dy, out var b) ? b : new HashSet<int>();
-                if (bands.Count == 0) bucketBands[dy] = bands;
-                bands.Add(band);
-            }
-        }
-
-        // 哈希没有区分度：每个参考块平均撞上 2 个以上位置，说明块描述子太粗
-        // （典型是低纹理页面：整块整块长得一样）。此时任何 dy 都能「匹配得很好」，
-        // 硬挑最高分等于随机选一个位移 —— 必须明说「说不准」。
-        if (matchedRefTiles >= 4 && ambiguousPairs > matchedRefTiles * AmbiguityLimit)
+        // ── 2b. 描述子有没有「信息量」？──
+        // 判据用**纵向块行之间的差异幅度**（而不是它的标准差）：
+        // 如果相邻块行几乎一样（大片纯色/大片空白），任何 dy 的误差都差不多，
+        // 挑最高分等于随机选位移，必须明说「说不准」。
+        // （实测：用「差异的标准差」会误伤正常帧——真实内容的行高起伏本来就很均匀。）
+        if (VerticalDetail(prevPrefix, subCols, segCols, sub, tile, topRows, rows) < opt.MinVerticalDetail)
         {
             return new MotionEstimate(
-                MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, matchedRefTiles,
-                Array.Empty<MotionCandidate>());
+                MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, none);
         }
 
-        // ── 3. 候选筛选与打分 ──
-        var maxShift = h * opt.MaxMotionRatio;
+        // ── 3. 候选枚举：任意整数 dy，块描述子滑动 SAD ──
+        var maxShift = (int)Math.Min(h - topRows - tile, h * opt.MaxMotionRatio);
+        if (maxShift <= 0)
+            return new MotionEstimate(MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, none);
+
         var candidates = new List<MotionCandidate>();
 
-        foreach (var pair in bucketInliers)
+        for (var dy = -maxShift; dy <= maxShift; dy++)
         {
-            var dy = pair.Key;
-            var inliers = pair.Value.Count;
+            if (dy == 0) continue;   // 同位置重合，对「位移」没有信息量
 
-            // 位移大到不像「滚动」而像「换页」→ 直接丢弃。
-            if (Math.Abs(dy) > maxShift) continue;
+            // 位移 dy 之后仍有完整对应块的参考块行区间。
+            var rLow = Math.Max(0, CeilDiv(dy, tile));
+            var rHigh = Math.Min(rows - 1, (h - topRows - tile + dy) / tile);
+            if (rHigh < rLow) continue;
 
-            var supportShare = inliers / (double)referenceTiles;
-            var bands = bucketBands.TryGetValue(dy, out var b) ? b.Count : 0;
-            var spatialCoverage = Math.Min(1.0, bands / (double)CoverageBands);
+            var span = rHigh - rLow + 1;
+            var needed = span * segCols;
+            if (needed < 4) continue;   // 支撑块太少，这个候选没有说服力
 
-            // 用精确到整数行的抽样 SAD 复核这个块级候选（searchRows = 0 表示不许挪）。
-            var aligned = AlignmentRefiner.Refine(prev, cur, width, ignoreRightPixels, dy, 0);
-            var alignmentError = aligned.Error;
+            long totalDiff = 0;
+            var samples = 0;
+            var inlierTiles = 0;
+            var bands = 0;
 
-            var errorScore = alignmentError >= 64.0 ? 0.0 : 1.0 - alignmentError / 64.0;
+            for (var band = 0; band < CoverageBands; band++)
+            {
+                // 4 带按「参考帧里的块行位置」切分。
+                var bLow = rLow + span * band / CoverageBands;
+                var bHigh = rLow + span * (band + 1) / CoverageBands - 1;
+                if (bHigh < bLow) continue;
+
+                var bandHasInlier = false;
+
+                for (var r = bLow; r <= bHigh; r++)
+                {
+                    var y0 = topRows + r * tile;
+                    var y1 = y0 - dy;
+
+                    // 逐块（而不是逐行）判定 inlier：一个块行里有 segCols 个块，
+                    // 它们可以各自对、各自错。按行聚合会让 SupportShare 被 segCols 整除掉。
+                    for (var c = 0; c < segCols; c++)
+                    {
+                        var blockDiff = 0.0;
+                        var blockSamples = 0;
+
+                        for (var sr = 0; sr < SubTilesPerAxis; sr++)
+                        {
+                            for (var sc = 0; sc < SubTilesPerAxis; sc++)
+                            {
+                                var cell = c * SubTilesPerAxis + sc;
+                                var a = SubMean(prevPrefix, subCols, cell, y0 + sr * sub, sub);
+                                var b = SubMean(curPrefix, subCols, cell, y1 + sr * sub, sub);
+                                var diff = Math.Abs(a - b);
+                                totalDiff += (long)(diff > 255.0 ? 255.0 : diff);
+                                samples++;
+                                blockSamples++;
+                                blockDiff += diff;
+                            }
+                        }
+
+                        if (blockSamples > 0 && blockDiff / blockSamples <= opt.InlierTolerance)
+                        {
+                            inlierTiles++;
+                            bandHasInlier = true;
+                        }
+                    }
+                }
+
+                if (bandHasInlier) bands++;
+            }
+
+            if (samples == 0) continue;
+
+            var supportShare = inlierTiles / (double)needed;
+            var spatialCoverage = bands / (double)CoverageBands;
+            var alignmentError = totalDiff / (double)samples;
+
+            var errorScore = alignmentError >= ErrorScale ? 0.0 : 1.0 - alignmentError / ErrorScale;
             var score = supportShare * SupportWeight
                       + spatialCoverage * CoverageWeight
                       + errorScore * ErrorWeight;
 
             candidates.Add(new MotionCandidate(
-                dy, inliers, supportShare, spatialCoverage, alignmentError, score));
+                dy, inlierTiles, supportShare, spatialCoverage, alignmentError, score));
+        }
+
+        if (candidates.Count == 0)
+        {
+            // 位移全被超限规则丢光 → 说不准，绝不硬给位移。
+            return new MotionEstimate(
+                MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, none);
         }
 
         candidates.Sort((a, b) =>
@@ -236,6 +307,7 @@ public static class TileMotionEstimator
             if (c != 0) return c;
             c = b.InlierTiles.CompareTo(a.InlierTiles);
             if (c != 0) return c;
+            // 分数完全并列时优先「位移更小」：更小的位移是更保守的猜测。
             return Math.Abs(a.Dy).CompareTo(Math.Abs(b.Dy));
         });
 
@@ -244,137 +316,150 @@ public static class TileMotionEstimator
             candidates.RemoveRange(opt.MaxCandidates, candidates.Count - opt.MaxCandidates);
         }
 
-        var matchedTiles = candidates.Count > 0 ? candidates[0].InlierTiles : 0;
+        var best = candidates[0];
+
+        // 冠军与亚军差距太小 → 块描述子在这对帧上没有区分度
+        // （典型是低纹理页面：整块整块长得一样，好几个 dy 都「匹配得很好」）。
+        // 这时挑最高分等于随机选位移，必须明说「说不准」，绝不能硬拼。
+        if (candidates.Count > 1)
+        {
+            var margin = best.Score - candidates[1].Score;
+            if (margin < SeparationMargin && best.Score < opt.MinConfidence * 1.5)
+            {
+                return new MotionEstimate(
+                    MotionOutcome.Indeterminate, 0, best.Score, referenceTiles,
+                    best.InlierTiles, candidates);
+            }
+        }
 
         // ── 4. 结论 ──
-        // 先判「完全相同」：只有块哈希序列逐块相等才算 NoMotion。
-        // 注意顺序——必须在「没有候选」的 Indeterminate 之前判，但也不能反过来
-        // 把「匹配不上」说成 NoMotion（那就是本次要修的病根）。
-        if (AreTileGridsIdentical(grid, curGrid))
+        // 先过「绝对误差」这一关：滑动 SAD 对任意帧对都能滑到一个相对更小的位置，
+        // 只看相对最小值和 support share，无关内容也会被判成 Motion（那就等于硬拼）。
+        // 真正的匹配必须让平均误差落到噪声量级。
+        if (best.AlignmentError > opt.MaxAlignmentError)
         {
             return new MotionEstimate(
-                MotionOutcome.NoMotion, 0, 1.0, referenceTiles, referenceTiles, candidates);
+                MotionOutcome.Indeterminate, 0, best.Score, referenceTiles,
+                best.InlierTiles, candidates);
         }
-
-        if (candidates.Count == 0)
-        {
-            // 一个候选都没有：可能是全无共同块（换页），也可能是位移超限被丢光。
-            // 一律「说不准」，绝不硬给位移。
-            return new MotionEstimate(
-                MotionOutcome.Indeterminate, 0, 0.0, referenceTiles, 0, candidates);
-        }
-
-        var best = candidates[0];
 
         if (best.Score >= opt.MinConfidence)
         {
             return new MotionEstimate(
-                MotionOutcome.Motion, best.Dy, best.Score, referenceTiles, best.InlierTiles, candidates);
+                MotionOutcome.Motion, best.Dy, best.Score, referenceTiles,
+                best.InlierTiles, candidates);
         }
 
-        if (best.Score >= IndeterminateFloor)
-        {
-            // **最重要的分支**：有候选但不够可信。
-            // 以前这里会被当成 NoOverlap，自动滚动进而当成「到底」，导致过早收工。
-            return new MotionEstimate(
-                MotionOutcome.Indeterminate, 0, best.Score, referenceTiles, best.InlierTiles, candidates);
-        }
-
+        // 有候选但不够可信 → **说不准**。
+        // **这是最重要的分支**：以前这里会被当成 NoOverlap，自动滚动进而当成「到底」，
+        // 导致过早收工。现在明确区分成「说不准」，上层就不会据此收工。
         return new MotionEstimate(
-            MotionOutcome.Indeterminate, 0, best.Score, referenceTiles, best.InlierTiles, candidates);
-    }
-
-    /// <summary>把一帧切成块网格，每块算一个「块内 4×4 子块均值」混合而成的哈希。</summary>
-    private static ulong[] BuildTileGrid(
-        ReadOnlySpan<byte> bgra, int stride, int width, int usableWidth,
-        int height, int topRows, int tile, out int cols, out int rows)
-    {
-        cols = usableWidth / tile;
-        rows = (height - topRows) / tile;
-        if (cols <= 0 || rows <= 0) return Array.Empty<ulong>();
-
-        var result = new ulong[cols * rows];
-
-        for (var tr = 0; tr < rows; tr++)
-        {
-            var y0 = topRows + tr * tile;
-            for (var tc = 0; tc < cols; tc++)
-            {
-                var x0 = tc * tile;
-                result[tr * cols + tc] = TileHash(bgra, stride, x0, y0, tile);
-            }
-        }
-
-        return result;
+            MotionOutcome.Indeterminate, 0, best.Score, referenceTiles,
+            best.InlierTiles, candidates);
     }
 
     /// <summary>
-    /// 块哈希：块内 4×4 子块，每个子块求 RGB 均值（按 <see cref="ToneQuantum"/> 归并），
-    /// 再把 16 个子块的分量混成一个 ulong。
-    ///
-    /// 与 <see cref="RowHash"/> 的区别是它是**二维**的：横向结构也进哈希，
-    /// 所以低纹理的整行纯色不会像在行哈希里那样把信息全部抹平。
-    /// （刻意不改 <see cref="RowHash"/>，那个是主通道的契约。）
+    /// 构建「每行 × 每个横向子块列」的绿通道均值数组，并对 y 做前缀和：
+    /// <c>prefix[y * subCols + cell]</c> = 第 0..y-1 行该子块列的行内均值之和。
     /// </summary>
-    private static ulong TileHash(ReadOnlySpan<byte> bgra, int stride, int x0, int y0, int tile)
+    private static double[]? BuildCellPrefix(
+        ReadOnlySpan<byte> bgra, int stride, int subCols, int usableWidth, int h)
     {
-        var sub = Math.Max(1, tile / SubTilesPerAxis);
-        var h = 0UL;
+        if (h <= 0 || subCols <= 0) return null;
 
-        for (var sy = 0; sy < SubTilesPerAxis; sy++)
+        var cellWidth = usableWidth / subCols;
+        if (cellWidth <= 0) return null;
+
+        var prefix = new double[(h + 1) * subCols];
+
+        for (var y = 0; y < h; y++)
         {
-            var yStart = y0 + sy * sub;
-            var yEnd = Math.Min(yStart + sub, y0 + tile);
+            var rowStart = y * stride;
+            var prevRow = y * subCols;
+            var thisRow = (y + 1) * subCols;
 
-            for (var sx = 0; sx < SubTilesPerAxis; sx++)
+            for (var c = 0; c < subCols; c++)
             {
-                var xStart = x0 + sx * sub;
-                var xEnd = Math.Min(xStart + sub, x0 + tile);
-
-                long bSum = 0, gSum = 0, rSum = 0;
-                long count = 0;
-
-                for (var y = yStart; y < yEnd; y++)
+                long sum = 0;
+                var x0 = c * cellWidth;
+                var x1 = x0 + cellWidth;
+                for (var x = x0; x < x1; x++)
                 {
-                    var rowStart = y * stride;
-                    for (var x = xStart; x < xEnd; x++)
-                    {
-                        var i = rowStart + x * 4;
-                        bSum += bgra[i];
-                        gSum += bgra[i + 1];
-                        rSum += bgra[i + 2];
-                        count++;
-                    }
+                    // BGRA 布局：+1 是绿通道，近似亮度，最省又够判别。
+                    sum += bgra[rowStart + x * 4 + 1];
                 }
-
-                if (count == 0) continue;
-
-                var r = (ulong)((rSum / count / ToneQuantum) * ToneQuantum);
-                var g = (ulong)((gSum / count / ToneQuantum) * ToneQuantum);
-                var b = (ulong)((bSum / count / ToneQuantum) * ToneQuantum);
-
-                // 子块的位置（sy,sx）也要参与，否则「明暗互换」的两块会撞哈希。
-                var subHash = r * 73856093UL + g * 19349663UL + b * 83492791UL;
-                var shift = (sy * SubTilesPerAxis + sx) % 61;
-                h ^= (subHash << shift) | (subHash >> (64 - shift));
-                h *= 0x517c_c1b7_2722_0a95UL;
+                prefix[thisRow + c] = prefix[prevRow + c] + sum / (double)cellWidth;
             }
         }
 
-        return h;
+        return prefix;
     }
 
-    /// <summary>两帧块哈希网格是否逐块相同（容忍 <see cref="IdenticalTolerance"/> 个差异块）。</summary>
-    private static bool AreTileGridsIdentical(ulong[] a, ulong[] b)
+    /// <summary>子块（高 sub 行、宽 1 个 cell）的均值：任意行起点 O(1)。</summary>
+    private static double SubMean(double[] prefix, int subCols, int cell, int yStart, int sub)
     {
-        if (a.Length != b.Length) return false;
+        var bottom = (yStart + sub) * subCols + cell;
+        var top = yStart * subCols + cell;
+        return (prefix[bottom] - prefix[top]) / sub;
+    }
 
-        var diff = 0;
-        for (var i = 0; i < a.Length; i++)
+    /// <summary>两帧的块描述子是否逐块、逐分量完全相同（用来判定「确实没动」）。</summary>
+    private static bool DescriptorsMatch(
+        double[] prevPrefix, double[] curPrefix, int subCols, int segCols,
+        int sub, int tile, int topRows, int rows)
+    {
+        for (var r = 0; r < rows; r++)
         {
-            if (a[i] != b[i] && ++diff > IdenticalTolerance) return false;
+            var y = topRows + r * tile;
+            for (var c = 0; c < subCols; c++)
+            {
+                for (var sr = 0; sr < SubTilesPerAxis; sr++)
+                {
+                    var a = SubMean(prevPrefix, subCols, c, y + sr * sub, sub);
+                    var b = SubMean(curPrefix, subCols, c, y + sr * sub, sub);
+                    // 半个灰度级：抗浮点累加噪声，又足够严到「真没动」才通过。
+                    if (Math.Abs(a - b) > 0.5) return false;
+                }
+            }
         }
 
+        _ = segCols;
         return true;
     }
+
+    /// <summary>
+    /// 参考帧的**纵向细节量**：相邻块行之间子块均值的平均绝对差。
+    /// 太低说明这一帧纵向几乎没有纹理（纯色、大片空白），判不出真位移。
+    /// </summary>
+    private static double VerticalDetail(
+        double[] prefix, int subCols, int segCols, int sub, int tile, int topRows, int rows)
+    {
+        if (rows < 2) return 0.0;
+
+        var sum = 0.0;
+        var n = 0;
+
+        for (var r = 1; r < rows; r++)
+        {
+            var y = topRows + r * tile;
+            var yPrev = topRows + (r - 1) * tile;
+
+            for (var sr = 0; sr < SubTilesPerAxis; sr++)
+            {
+                for (var sc = 0; sc < segCols * SubTilesPerAxis; sc++)
+                {
+                    var a = SubMean(prefix, subCols, sc, y + sr * sub, sub);
+                    var b = SubMean(prefix, subCols, sc, yPrev + sr * sub, sub);
+                    sum += Math.Abs(a - b);
+                    n++;
+                }
+            }
+        }
+
+        return n > 0 ? sum / n : 0.0;
+    }
+
+    /// <summary>向上取整的整数除法（dy 为负时向零取整，不能把区间算错）。</summary>
+    private static int CeilDiv(int a, int b)
+        => b <= 0 ? 0 : (a >= 0 ? (a + b - 1) / b : -((-a) / b));
 }
