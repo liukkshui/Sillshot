@@ -91,11 +91,21 @@ public partial class EditorOverlay : Window
         InkLayer.Height = wa.Height;
         InkLayer.Background = Brushes.Transparent;
 
+        // 工具行宽度上限：屏幕宽度的 92%。留 8% 让两侧边距 + 窗口边框，
+        // 否则 WrapPanel 会一路顶到屏幕边缘。用 WorkArea（已算好的真实宽度）而不是
+        // 写死像素——换显示器、改缩放都会对，也符合 R3「不为工具条改造版式」。
+        ToolRow.MaxWidth = Math.Max(200, wa.Width * 0.92);
+
         UpdateUndoButtons();
         UpdateColorSelection();
         SelectTool(EditorTool.Pen);   // 微信默认就是画笔
 
-        Loaded += (_, _) => { Activate(); Focus(); };
+        Loaded += (_, _) =>
+        {
+            Activate();
+            Focus();
+            AdjustCanvasForWrappedToolbar();
+        };
         PreviewKeyDown += OnPreviewKeyDown;
 
         InkLayer.MouseLeftButtonDown += OnInkDown;
@@ -115,6 +125,39 @@ public partial class EditorOverlay : Window
         _result = null;
         ShowDialog();
         return _result;
+    }
+
+    /// <summary>
+    /// 工具条折成两排时，把画布底部让出一点空间，别让工具条压住图的下缘。
+    ///
+    /// 为什么要判断而不是固定给 110 DIP：既有行为里 <see cref="CanvasHost"/> 的
+    /// 底部 Margin 是 0（工具条浮在图上，用户已接受）。**单排时保持 0** 才是
+    /// 「不改变既有行为」，否则等于顺手改了老用户看到的图片高度。
+    ///
+    /// 判据用 <see cref="ToolRow"/> 的**实际高度**与单排按钮高度（30 DIP，见 ToolButton
+    /// 样式）比较：折行了才会比它高。必须等布局跑完才有 ActualHeight，所以只在
+    /// Loaded 之后调用。
+    ///
+    /// 让出的高度取「工具条总高 + 底部 28 DIP 边距 + Status 文本 20 DIP」。
+    /// 单排时各元素是叠在一起的，两排时多出来的那排高度正好需要这么多。
+    /// </summary>
+    private void AdjustCanvasForWrappedToolbar()
+    {
+        // 布局还没跑过（或尺寸为 NaN）时读不到有效值，别在这里瞎算。
+        if (!(ToolRow.ActualHeight > 0)) return;
+
+        const double OneRowHeight = 30;      // ToolButton 样式的 Height
+        var rows = Math.Max(1, (int)Math.Round(ToolRow.ActualHeight / OneRowHeight, MidpointRounding.AwayFromZero));
+        if (rows <= 1)
+        {
+            // 单排：保持既有行为，画布底部不让空间。
+            CanvasHost.Margin = new Thickness(0, 0, 0, 0);
+            return;
+        }
+
+        // 两排及以上：让出工具条实际占用的高度 + 它的底部边距 + 状态文字。
+        var reserve = Toolbar.ActualHeight + 28 + 20;
+        CanvasHost.Margin = new Thickness(0, 0, 0, reserve);
     }
 
     /// <summary>当前标注数量（供验证读取）。</summary>
