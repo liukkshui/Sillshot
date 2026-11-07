@@ -77,7 +77,7 @@ public sealed class RectAnnotation : Annotation
 /// <summary>
 /// 箭头：从起点指向终点，头型由 Core 的 <see cref="ArrowheadGeometry"/> 算（v0.4.1 Task 11）。
 ///
-/// 支持 6 种头型（其余枚举占位退化成三角）与 3 种线型。
+/// 支持 8 种头型（含"无头（直线）"；其余枚举占位退化成三角）与 3 种线型。
 /// 线型只作用于**主轴**：头本身永远实线（照 Snow Shot——虚线的头看起来像掉漆）。
 ///
 /// ⚠ **与 v0.3.2 的外观差异（刻意修正，不是回退）**：主轴终点退到「肩点」
@@ -461,7 +461,7 @@ public sealed class MosaicAnnotation : Annotation
     /// <summary>像素化在烘焙阶段由 AnnotationRenderer 统一处理（它需要原图）。</summary>
     public override void Draw(DrawingContext dc, Rect imageBounds)
     {
-        // 空实现：见 AnnotationRenderer.PixelateBrush。
+        // 空实现：见 AnnotationRenderer 的像素阶段（PixelateRect）。
     }
 
     public IReadOnlyList<Vec2> Path => _path;
