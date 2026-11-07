@@ -20,6 +20,23 @@ public sealed class ScrollCaptureOptions
     /// <summary>长图高度上限（还会被像素预算进一步夹紧）。</summary>
     public int MaxCanvasHeight = 16384;
 
+    /// <summary>
+    /// 主通道失败时是否启用块级运动估计兜底（默认开）。
+    ///
+    /// 这是一个**逃生开关**：出问题能一键退回 v0.4.0 的行为
+    /// （主通道判不出就明确报 <c>NoOverlap</c>），不需要改代码。
+    /// </summary>
+    public bool EnableTileFallback = true;
+
+    /// <summary>块级估计器的参数（只在 <see cref="EnableTileFallback"/> 为真时用到）。</summary>
+    public TileMotionOptions TileMotion = new();
+
+    /// <summary>
+    /// 是否启用惯性先验（默认开）。自动滚动时位移是渐进的，
+    /// 上一轮的 dy 就是本轮最好的先验，命中即可跳过最贵的 LCS。
+    /// </summary>
+    public bool EnableInertialPrior = true;
+
     // ── 自动滚动 ──
 
     /// <summary>
