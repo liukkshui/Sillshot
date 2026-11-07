@@ -56,6 +56,7 @@ public partial class SettingsWindow : Window
         // ---- 热键 ----
         CaptureKey.Text = settings.HotkeyCapture;
         ToggleKey.Text = settings.HotkeyToggleLine;
+        ScrollKey.Text = settings.HotkeyScrollCapture;
 
         // ---- 行为 ----
         LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
@@ -163,6 +164,8 @@ public partial class SettingsWindow : Window
 
     private void OnSniffToggle(object sender, RoutedEventArgs e) => SniffInto(ToggleKey);
 
+    private void OnSniffScroll(object sender, RoutedEventArgs e) => SniffInto(ScrollKey);
+
     /// <summary>
     /// 弹嗅探浮窗，抓到的组合键写回目标输入框。取消（返回 null）时不动输入框。
     ///
@@ -194,7 +197,7 @@ public partial class SettingsWindow : Window
         HotkeyToggleLine = ToggleKey.Text.Trim(),
         // 长截图热键（v0.4.0）本窗没有输入框，必须显式沿用旧值：BuildNext 是 new() 逐项赋值，
         // 漏掉这一项会让每次「保存」把用户的自定义组合悄悄退回默认 Ctrl+Alt+L。
-        HotkeyScrollCapture = _settings.HotkeyScrollCapture,
+        HotkeyScrollCapture = ScrollKey.Text.Trim(),
         MaxShots = (int)MaxShots.Value,
         VisibleCount = (int)VisibleCount.Value,
         ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,
@@ -225,7 +228,8 @@ public partial class SettingsWindow : Window
         // 校验失败分支之前没有任何副作用，Rollback 对它也是幂等的（重绑旧热键 = 没变），
         // 所以统一走这里，不必每个分支自己拼一套 —— 将来加新分支也不容易漏。
         if (!HotkeyGesture.TryParse(next.HotkeyCapture, out _, out _) ||
-            !HotkeyGesture.TryParse(next.HotkeyToggleLine, out _, out _))
+            !HotkeyGesture.TryParse(next.HotkeyToggleLine, out _, out _) ||
+            !HotkeyGesture.TryParse(next.HotkeyScrollCapture, out _, out _))
         {
             Warn("热键格式不对，例如 Ctrl+Alt+S。");
             Rollback();
