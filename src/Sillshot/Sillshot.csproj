@@ -26,6 +26,19 @@
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
   </ItemGroup>
+  <!-- UI Automation：窗口/控件嗅探（v0.4.1）用系统自带的托管程序集，零第三方依赖。
+       Private=false 很关键——它是系统组件，不该被拷进发布产物（单文件包会变大），
+       运行时用的是系统那一份。 -->
+  <ItemGroup>
+    <Reference Include="UIAutomationClient">
+      <HintPath>C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UIAutomationTypes">
+      <HintPath>C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Sillshot.Core\Sillshot.Core.csproj" />
   </ItemGroup>
