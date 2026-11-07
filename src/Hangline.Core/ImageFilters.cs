@@ -406,8 +406,6 @@ public static class ImageFilters
 
     // ---------------- 小工具 ----------------
 
-    private static double Lerp(double a, double b, double t) => a + (b - a) * t;
-
     /// <summary>把「从 <paramref name="orig"/> 混到 <paramref name="target"/>」写成字节。</summary>
     private static byte LerpToByte(int orig, int target, double s)
     {
