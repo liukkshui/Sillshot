@@ -365,6 +365,9 @@ public partial class EditorOverlay : Window
     private static readonly ArrowheadKind[] ArrowheadCycle =
     {
         ArrowheadKind.Arrow,
+        // None = 不要头 → 就是一条直线。这是计划里 `Line`（直线）工具的落地方式：
+        // 不额外占一个工具位，而是箭头工具的一种"无头"状态（数学上严格等价于直线）。
+        ArrowheadKind.None,
         ArrowheadKind.Triangle,
         ArrowheadKind.TriangleOutline,
         ArrowheadKind.Bar,
@@ -391,6 +394,7 @@ public partial class EditorOverlay : Window
     internal static string ArrowheadName(ArrowheadKind kind) => kind switch
     {
         ArrowheadKind.Arrow => "箭头",
+        ArrowheadKind.None => "无头（直线）",
         ArrowheadKind.Triangle => "三角",
         ArrowheadKind.TriangleOutline => "空心三角",
         ArrowheadKind.Bar => "横杠",
