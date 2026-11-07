@@ -174,7 +174,17 @@ public sealed class ScrollCaptureRunner
                         _overlay.UpdateStatus($"已达上限 {_stitcher.ContentHeight} px，请按 Enter 完成");
                         break;
                     case StitchStatus.NoOverlap:
-                        _overlay.UpdateHint("这帧对不上，请往回滚一点再继续");
+                        // 主通道判不出。兜底跑过的话，把它到底「说不准」还是「确实没动」
+                        // 记进日志——这两种结局在 StitchResult 层都是 NoOverlap，
+                        // 但语义完全不同：Indeterminate 不该被当成「到底」。
+                        var fallback = _stitcher.LastFallbackEstimate;
+                        if (fallback is not null)
+                        {
+                            Log.Debug($"长截图帧判不出：est.Outcome={fallback.Value.Outcome} " +
+                                      $"dy={fallback.Value.Dy} conf={fallback.Value.Confidence:F3} " +
+                                      $"ref={fallback.Value.ReferenceTiles} matched={fallback.Value.MatchedTiles}");
+                        }
+                        _overlay.UpdateHint("这帧对不上（内容可能太密或太淡），请往回滚一点再继续");
                         break;
                 }
             }
@@ -326,8 +336,12 @@ public sealed class ScrollCaptureRunner
                 // 用本轮实测位移校准「每格像素」：dy 是实际滚了多远，notches 是发了几格。
                 // 只采信「重叠充足」的那几轮：重叠太小说明这轮已经滚过头，dy 不可信，
                 // 拿它当标定会让 _pxPerNotch 越滚越小、下一轮发更多格、更容易过头（恶性循环）。
+                //
+                // **并且只采信实测重叠**：块级兜底给出的 OverlapRows 是 h-|dy| 算出来的推测值，
+                // 拿它做门槛等于用「猜的重叠」判「dy 可不可信」，会把标定带偏。
                 var overlapRatio = result.OverlapRows / (double)grabber.Height;
-                if (result.Status == StitchStatus.Ok && result.Dy > 8 && overlapRatio >= 0.30)
+                if (result.Status == StitchStatus.Ok && result.Dy > 8
+                    && result.OverlapIsExact && overlapRatio >= 0.30)
                 {
                     var measured = result.Dy / (double)notches;
                     // 标定值本身也夹在合理区间：每格至少 8px、最多 120px。

@@ -16,9 +16,17 @@ public enum StitchStatus
     HeightLimit,
 }
 
-/// <summary>拼接结果。dy 是本次向上滚动的行数（&gt;0 表示内容下移）。</summary>
+/// <summary>
+/// 拼接结果。dy 是本次向上滚动的行数（&gt;0 表示内容下移）。
+///
+/// <see cref="OverlapIsExact"/> 区分「实测重叠」与「推测重叠」：
+/// 主通道的重叠是 LCS 真的匹配出来的长度（精确）；
+/// 块级兜底的重叠只是 <c>h - |dy|</c> 算出来的推测值（**不精确**）。
+/// 这个位专门用来挡住「推测值被当成实测值拿去做滚轮步长标定」——
+/// 标定错了会让后续轮次越滚越偏。
+/// </summary>
 public readonly record struct StitchResult(
-    StitchStatus Status, int Dy, int OverlapRows, int ContentHeight);
+    StitchStatus Status, int Dy, int OverlapRows, int ContentHeight, bool OverlapIsExact = true);
 
 /// <summary>
 /// 长截图拼接器（v0.4.0）。
@@ -72,6 +80,17 @@ public sealed class Stitcher
     /// </summary>
     public int LastDy { get; private set; }
 
+    /// <summary>
+    /// 最近一次兜底估计的结论（诊断用，只读）。
+    /// 只在主通道判不出、兜底真的跑过时才更新；否则为 <c>null</c>。
+    ///
+    /// 为什么加它：<see cref="MotionOutcome.Indeterminate"/> 与
+    /// <see cref="MotionOutcome.NoMotion"/> 在 <see cref="StitchResult"/> 层都表现为
+    /// <c>NoOverlap</c>，日志里分不开。有了它，调用方就能打一行
+    /// 「这次是说不准，还是确实没动」，不影响任何公开契约。
+    /// </summary>
+    public MotionEstimate? LastFallbackEstimate { get; private set; }
+
     public int MaxCanvasHeight =>
         ScrollGeometry.MaxCanvasHeight(_w, _options.MaxCanvasHeight);
 
@@ -109,7 +128,7 @@ public sealed class Stitcher
             return new StitchResult(StitchStatus.NoOverlap, 0, 0, _contentH);
         }
 
-        var (dy, startJ, overlap) = match.Value;
+        var (dy, startJ, overlap, overlapExact) = match.Value;
 
         // dy 已经是「新帧顶端相对上一帧顶端的位移」（FindOverlap 里算好了）。
         var newTop = _offset + dy;
@@ -117,7 +136,7 @@ public sealed class Stitcher
         var newBottom = newTop + h;
         if (newBottom > MaxCanvasHeight)
         {
-            return new StitchResult(StitchStatus.HeightLimit, 0, overlap, _contentH);
+            return new StitchResult(StitchStatus.HeightLimit, 0, overlap, _contentH, overlapExact);
         }
 
         if (newBottom > _contentH)
@@ -141,7 +160,7 @@ public sealed class Stitcher
         LastDy = dy;
 
         _lastFrame = cur;
-        return new StitchResult(StitchStatus.Ok, dy, overlap, _contentH);
+        return new StitchResult(StitchStatus.Ok, dy, overlap, _contentH, overlapExact);
     }
 
     /// <summary>生成最终位图（已 Freeze）。</summary>
@@ -166,7 +185,7 @@ public sealed class Stitcher
     /// - 出口处多一个**块级运动估计兜底**（主通道判不出时才有机会生效）。
     /// 两条都受 <see cref="ScrollCaptureOptions"/> 的开关控制，可一键退回 v0.4.0 行为。
     /// </summary>
-    private (int StartI, int StartJ, int Overlap)? FindOverlap(byte[] prev, byte[] cur)
+    private (int StartI, int StartJ, int Overlap, bool Exact)? FindOverlap(byte[] prev, byte[] cur)
     {
         var h = _frameH;
 
@@ -176,20 +195,42 @@ public sealed class Stitcher
 
         // ── 增强 1：惯性先验（在 LCS 之前短路）──
         // 自动滚动稳态下每轮位移几乎相同，上一轮的 dy 就是最好的猜测。
-        // 要求「误差很小」（< 6.0）才短路：那是很干净的对齐，几乎不可能是巧合。
-        if (_options.EnableInertialPrior && LastDy != 0)
+        //
+        // **审阅轮的三处加强**（原实现只看 Error < 6.0，在重复行内容上会失效）：
+        // 1. **必须同时开 EnableTileFallback**：这样 `EnableTileFallback=false`
+        //    就是真正的一键退回 v0.4.0（否则只关一个开关，惯性先验还在悄悄改行为）。
+        // 2. **不能只看误差**：周期 60 的重复行内容上 `Refine(P, P, guess=60)` 误差是 0，
+        //    静止画面会被算成「完美对齐 60」。所以还要求命中结果与上一轮位移**同号且接近**
+        //    —— 惯性先验的语义本来就是「这次大概还滚了差不多远」，不是「误差小就采纳」。
+        // 3. **必须过「不变短」检查**（简报明确要求）：`priorTop + h >= _contentH`。
+        //    只有新帧底端真的够到/超过现有底部，才算「前进」；否则这次「命中」
+        //    可能只是把回滚或静止错认成前进。
+        if (_options.EnableTileFallback && _options.EnableInertialPrior && LastDy != 0)
         {
             var prior = AlignmentRefiner.Refine(prev, cur, _w, _ignoreRightPixels, LastDy, searchRows: 2);
-            if (prior.Error < InertialPriorMaxError)
+
+            // **歧义检查（Critical 2 的关键）**：
+            // 如果「不动」（dy=0）也一样能完美解释这对帧，那按先验动就没有依据。
+            // 周期 60 的重复行内容上，`Refine(P, P, guess=60)` 与 `Refine(P, P, guess=0)`
+            // 误差**都是 0** —— 只看误差大小，会把静止画面当成又滚了 60 行。
+            // 这条检查是必需的：Error<6.0 这个判据隐含「误差小 ⇒ 不太可能是巧合」，
+            // 而重复行内容里误差恒为 0，该假设根本不成立。
+            var atZero = AlignmentRefiner.Refine(prev, cur, _w, _ignoreRightPixels, 0, searchRows: 0);
+
+            if (prior.Error < InertialPriorMaxError
+                && atZero.Error > prior.Error + InertiaAmbiguityMargin
+                && prior.Dy != 0
+                && Math.Sign(prior.Dy) == Math.Sign(LastDy)
+                && Math.Abs(prior.Dy - LastDy) <= InertiaToleranceRows)
             {
-                // 短路也必须过「不能跑到画布外」这一关（与主通道同一口径）。
-                // dy 为负时 Stitcher.Append 的既有语义就是「只移动视图、不新增内容」，
-                // 所以回滚不会被这条捷径变成「前进」，已拼内容也不会被截短。
                 var priorTop = _offset + prior.Dy;
-                var priorOverlap = (int)Math.Max(0, h - Math.Abs(prior.Dy));
-                if (priorTop >= 0 && priorOverlap > 0)
+                var predictedBottom = priorTop + h;
+
+                // 简报要求的「不变短」检查：贴上去必须真的把画布往下推。
+                if (priorTop >= 0 && predictedBottom >= _contentH)
                 {
-                    return (prior.Dy, skipTop, priorOverlap);
+                    var priorOverlap = (int)Math.Max(0, h - Math.Abs(prior.Dy));
+                    if (priorOverlap > 0) return (prior.Dy, skipTop, priorOverlap, true);
                 }
             }
         }
@@ -249,7 +290,7 @@ public sealed class Stitcher
             var predictedBottom = newTop + h;
             if (predictedBottom >= _contentH)
             {
-                return (newTop - _offset, q, cand.Length);
+                return (newTop - _offset, q, cand.Length, true);
             }
         }
 
@@ -271,7 +312,7 @@ public sealed class Stitcher
             if (!VerifyCoverageAcrossBands(prev, cur, p, q, cand.Length, MinBandPass)) continue;
             if (!VerifyByPixels(prev, cur, p, q, cand.Length)) continue;
 
-            return (newTop - _offset, q, cand.Length);
+            return (newTop - _offset, q, cand.Length, true);
         }
 
         // ── 增强 2：块级运动估计兜底（二路通道）──
@@ -284,6 +325,9 @@ public sealed class Stitcher
             var est = TileMotionEstimator.Estimate(
                 prev, cur, _w, _ignoreRightPixels,
                 (int)(h * _options.IgnoreTopRatio), _options.TileMotion);
+
+            // 记下来供诊断日志读（Indeterminate 与 NoMotion 在 StitchResult 层都变成 NoOverlap）。
+            LastFallbackEstimate = est;
 
             if (est.Outcome == MotionOutcome.Motion && est.Dy != 0)
             {
@@ -300,7 +344,7 @@ public sealed class Stitcher
                 if (fallbackTop >= 0)
                 {
                     var overlapGuess = Math.Max(0, h - Math.Abs(dy));
-                    return (dy, skipTop, overlapGuess);
+                    return (dy, skipTop, overlapGuess, false);   // 块级兜底的重叠是推测值，不是实测
                 }
             }
         }
@@ -310,6 +354,22 @@ public sealed class Stitcher
 
     /// <summary>惯性先验短路的最大平均误差：超过就认为这一轮变了，老实走主通道。</summary>
     private const double InertialPriorMaxError = 6.0;
+
+    /// <summary>
+    /// 惯性先验允许的位移偏差（行）。短路命中的 dy 与上一轮 LastDy 相差超过它就放弃短路。
+    /// 惯性先验的语义是「这次大概还滚了差不多远」；偏差太大说明不是稳态滚动，
+    /// 交给主通道重新判更安全。取 6 行：够容纳滚轮标定的微小抖动，又挡得住「静止被当成前进」。
+    /// </summary>
+    private const int InertiaToleranceRows = 6;
+
+    /// <summary>
+    /// 惯性先验必须比「不动」这个解释**明显更好**，才允许短路。
+    ///
+    /// 为什么需要它：`Error &lt; 6.0` 这条判据隐含假设「误差小 ⇒ 不太可能是巧合」，
+    /// 但在重复行/周期内容上误差**恒为 0**。若不比较「dy=0 是否也一样好」，
+    /// 静止画面会被当成「又滚了一个 LastDy」。取 1.0：要求先验解释至少比不动好 1 级灰度。
+    /// </summary>
+    private const double InertiaAmbiguityMargin = 1.0;
 
     /// <summary>重叠至少要占上一帧可用行数的这个比例。</summary>
     private const double MinInlierShare = 0.35;
