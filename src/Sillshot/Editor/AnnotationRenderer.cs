@@ -34,12 +34,16 @@ public static class AnnotationRenderer
         // 擦除标注自身永远不参与绘制：它们只贡献剔除效果。
         // 不依赖"它的中心点会落进自己的区域所以被自己剔掉"——那个推断对弯曲的
         // 画笔轨迹不成立（L 形轨迹的包围盒中心离轨迹有几十像素，可能不被自己覆盖）。
+        // 水印是**显式不可擦除**的（v0.4.1 最终审阅 I-3）：它铺满整图，
+        // 「擦掉一部分水印」没有意义。之前它只是靠 Bounds 极大（stepX*100 × stepY*100）
+        // 让判定中心永远落空——那是几何巧合，调小步长就会静默失效。
         var toDraw = erasers.Count == 0
             ? annotations
             : RemoveErasers(EraseMask.Filter(
                 annotations,
                 erasers,
-                a => new Rect2(a.Bounds.X, a.Bounds.Y, a.Bounds.Width, a.Bounds.Height)));
+                a => new Rect2(a.Bounds.X, a.Bounds.Y, a.Bounds.Width, a.Bounds.Height),
+                a => a is WatermarkAnnotation));
 
         // 1) 马赛克先改像素（必须在画标注之前，否则线会被块化）。
         foreach (var a in toDraw.OfType<MosaicAnnotation>())
@@ -187,6 +191,7 @@ public static class AnnotationRenderer
         }
         return kept;
     }
+
 
     private static byte[] CopyPixels(BitmapSource source)
     {
