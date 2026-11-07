@@ -20,6 +20,16 @@ public enum EditorTool
     Mosaic,
     Text,
     SerialNumber,
+
+    // ---- v0.4.1 形状族（Task 4）：新工具走 ShapeAnnotation，旧 Rect 保留 ----
+    Shape,        // 圆角矩形（ShapeAnnotation + ShapeKind.Rectangle）
+    Ellipse,
+    Diamond,
+    Bubble,
+
+    // ---- v0.4.1 高亮族（Task 5）----
+    Highlight,    // 矩形高亮（聚光灯语义，矩形洞）
+    Spotlight,    // 聚光灯（聚光灯语义，椭圆洞）
 }
 
 /// <summary>
@@ -58,6 +68,9 @@ public partial class EditorOverlay : Window
 
     /// <summary>序号徽章的直径（图像像素）。</summary>
     private const double SerialDiameter = 28;
+
+    /// <summary>聚光灯/高亮的暗幕不透明度（0=不压暗，1=纯黑）。</summary>
+    private const double SpotlightOpacity = 0.64;
 
     public EditorOverlay(BitmapSource shot)
     {
@@ -121,6 +134,12 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolMosaic, tool == EditorTool.Mosaic);
         SetToolButton(ToolText, tool == EditorTool.Text);
         SetToolButton(ToolSerial, tool == EditorTool.SerialNumber);
+        SetToolButton(ToolShape, tool == EditorTool.Shape);
+        SetToolButton(ToolEllipse, tool == EditorTool.Ellipse);
+        SetToolButton(ToolDiamond, tool == EditorTool.Diamond);
+        SetToolButton(ToolBubble, tool == EditorTool.Bubble);
+        SetToolButton(ToolHighlight, tool == EditorTool.Highlight);
+        SetToolButton(ToolSpotlight, tool == EditorTool.Spotlight);
 
         // 马赛克用十字光标更好涂；其它用默认箭头。
         InkLayer.Cursor = tool == EditorTool.Mosaic ? Cursors.Cross : Cursors.Arrow;
@@ -137,6 +156,12 @@ public partial class EditorOverlay : Window
     private void OnToolMosaic(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Mosaic);
     private void OnToolText(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Text);
     private void OnToolSerial(object sender, RoutedEventArgs e) => SelectTool(EditorTool.SerialNumber);
+    private void OnToolShape(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Shape);
+    private void OnToolEllipse(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Ellipse);
+    private void OnToolDiamond(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Diamond);
+    private void OnToolBubble(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bubble);
+    private void OnToolHighlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Highlight);
+    private void OnToolSpotlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Spotlight);
 
     // ---------------- 颜色选择 ----------------
 
@@ -337,6 +362,34 @@ public partial class EditorOverlay : Window
                 }
                 _mosaicPoints = null;
                 break;
+
+            // ---- v0.4.1 形状族（Task 4）----
+            case EditorTool.Shape:
+                PushIfMeaningful(new ShapeAnnotation(RectFrom(startPx, endPx), ShapeKind.Rectangle, _color));
+                break;
+
+            case EditorTool.Ellipse:
+                PushIfMeaningful(new ShapeAnnotation(RectFrom(startPx, endPx), ShapeKind.Ellipse, _color));
+                break;
+
+            case EditorTool.Diamond:
+                PushIfMeaningful(new ShapeAnnotation(RectFrom(startPx, endPx), ShapeKind.Diamond, _color));
+                break;
+
+            case EditorTool.Bubble:
+                PushIfMeaningful(new ShapeAnnotation(RectFrom(startPx, endPx), ShapeKind.ThoughtBubble, _color));
+                break;
+
+            // ---- v0.4.1 高亮族（Task 5）----
+            // 注意：高亮是"整图压暗 + 选区挖洞"，所以它的 Bounds 只记洞；
+            // 拖一个很小的框等于给整张图压暗、只留一个小亮点，必须丢弃。
+            case EditorTool.Highlight:
+                PushIfMeaningful(Spotlight(RectFrom(startPx, endPx), ellipse: false));
+                break;
+
+            case EditorTool.Spotlight:
+                PushIfMeaningful(Spotlight(RectFrom(startPx, endPx), ellipse: true));
+                break;
         }
 
         RedrawInk(null, null);
@@ -344,6 +397,18 @@ public partial class EditorOverlay : Window
 
     private static Rect RectFrom(Point a, Point b) =>
         new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+
+    /// <summary>
+    /// 构造聚光灯/高亮标注。
+    ///
+    /// 图像像素宽高必须**在构造时就带上**（Ruling R1）：渲染时外框要用它乘缩放，
+    /// 不能拿 <c>layer</c> 的布局尺寸反推——未布局时那是 0，算出来外框是 NaN。
+    ///
+    /// 暗度固定 0.64：过暗会让用户看不清原图，过亮则"聚"不起来。
+    /// </summary>
+    private SpotlightAnnotation Spotlight(Rect hole, bool ellipse) =>
+        new(hole, ellipse, Color.FromRgb(0x1A, 0x1A, 0x1A),
+            SpotlightOpacity, _source.PixelWidth, _source.PixelHeight);
 
     private void PushIfMeaningful(Annotation a)
     {
@@ -458,6 +523,26 @@ public partial class EditorOverlay : Window
                 StrokeDashArray = new DoubleCollection { 4, 3 },
                 IsHitTestVisible = false,
             };
+            Canvas.SetLeft(preview, rect.X);
+            Canvas.SetTop(preview, rect.Y);
+            InkLayer.Children.Add(preview);
+        }
+
+        // v0.4.1 形状族 / 高亮族的拖动预览：用同样的虚线框，让用户看到将要框住的区域
+        if (_dragging && tentativeEnd is not null &&
+            (_tool == EditorTool.Shape || _tool == EditorTool.Ellipse ||
+             _tool == EditorTool.Diamond || _tool == EditorTool.Bubble ||
+             _tool == EditorTool.Highlight || _tool == EditorTool.Spotlight))
+        {
+            var rect = RectFrom(_dragStart, tentativeEnd.Value);
+            var ellipse = _tool is EditorTool.Ellipse or EditorTool.Spotlight;
+            Shape preview = ellipse
+                ? new Ellipse { Width = rect.Width, Height = rect.Height }
+                : new Rectangle { Width = rect.Width, Height = rect.Height };
+            preview.Stroke = new SolidColorBrush(_color);
+            preview.StrokeThickness = 1.5;
+            preview.StrokeDashArray = new DoubleCollection { 4, 3 };
+            preview.IsHitTestVisible = false;
             Canvas.SetLeft(preview, rect.X);
             Canvas.SetTop(preview, rect.Y);
             InkLayer.Children.Add(preview);

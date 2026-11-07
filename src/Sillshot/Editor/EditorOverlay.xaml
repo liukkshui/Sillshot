@@ -69,6 +69,22 @@
                     <Button x:Name="ToolSerial" Content="①" ToolTip="序号（单击放置）" Style="{StaticResource ToolButton}"
                             Click="OnToolSerial"/>
                     <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
+                    <!-- v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
+                    <Button x:Name="ToolShape" Content="▢" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
+                            Click="OnToolShape"/>
+                    <Button x:Name="ToolEllipse" Content="◯" ToolTip="椭圆" Style="{StaticResource ToolButton}"
+                            Click="OnToolEllipse"/>
+                    <Button x:Name="ToolDiamond" Content="◇" ToolTip="菱形" Style="{StaticResource ToolButton}"
+                            Click="OnToolDiamond"/>
+                    <Button x:Name="ToolBubble" Content="☁" ToolTip="思考气泡" Style="{StaticResource ToolButton}"
+                            Click="OnToolBubble"/>
+                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
+                    <!-- v0.4.1 高亮族（Task 5）：在选区外压暗、选区保持明亮 -->
+                    <Button x:Name="ToolHighlight" Content="▣" ToolTip="矩形高亮（四周压暗）" Style="{StaticResource ToolButton}"
+                            Click="OnToolHighlight"/>
+                    <Button x:Name="ToolSpotlight" Content="◎" ToolTip="聚光灯（椭圆压暗）" Style="{StaticResource ToolButton}"
+                            Click="OnToolSpotlight"/>
+                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
                     <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
                             Click="OnUndo"/>
                     <Button x:Name="BtnRedo" Content="↷" ToolTip="重做 (Ctrl+Y)" Style="{StaticResource ToolButton}"
