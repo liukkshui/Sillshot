@@ -30,6 +30,7 @@ public enum EditorTool
     // ---- v0.4.1 高亮族（Task 5）----
     Highlight,    // 矩形高亮（聚光灯语义，矩形洞）
     Spotlight,    // 聚光灯（聚光灯语义，椭圆洞）
+    PenHighlight, // 画笔高亮（Task 11 补齐）：涂抹轨迹带保持明亮、其余压暗
 
     // ---- v0.4.1 擦除族（Task 6）----
     RectEraser,   // 矩形擦除：拖框，框内标注失效
@@ -82,6 +83,7 @@ public partial class EditorOverlay : Window
     private List<Vec2>? _mosaicPoints;
     private List<Vec2>? _penEraserPoints;
     private List<Vec2>? _penFilterPoints;
+    private List<Vec2>? _penHighlightPoints;
 
     /// <summary>当前标注颜色（微信式色板）。</summary>
     private Color _color = Color.FromRgb(0xED, 0x4B, 0x4B);
@@ -98,6 +100,12 @@ public partial class EditorOverlay : Window
     /// <summary>画笔滤镜的笔刷半径（图像像素）。与马赛克同宽，覆盖范围看起来一致。</summary>
     private const double PenFilterRadius = 14;
 
+    /// <summary>
+    /// 画笔高亮的笔刷半径（图像像素，v0.4.1 Task 11）：沿用 <see cref="MosaicRadius"/>
+    /// （14）。与马赛克/画笔滤镜同宽，用户对这三条带的观感一致。
+    /// </summary>
+    private const double PenHighlightRadius = MosaicRadius;
+
     /// <summary>滤镜强度（v0.4.1 Task 7）：**不做 UI，固定 0.6**（简报指定的取舍）。</summary>
     private const double FilterStrength = 0.6;
 
@@ -112,6 +120,18 @@ public partial class EditorOverlay : Window
 
     /// <summary>当前选中的滤镜种类（工具条的「滤镜种类」循环按钮切换）。</summary>
     private FilterKind _filterKind = FilterKind.Mosaic;
+
+    /// <summary>
+    /// 当前箭头头型（v0.4.1 Task 11）：工具条的「头型」循环按钮切换。
+    /// **只影响之后新画的箭头**；已提交的箭头各自记住自己的头型（撤销语义不变）。
+    /// </summary>
+    private ArrowheadKind _arrowhead = ArrowheadKind.Arrow;
+
+    /// <summary>
+    /// 当前箭头线型（v0.4.1 Task 11）：工具条的「线型」循环按钮切换。
+    /// 同样只影响之后新画的箭头。
+    /// </summary>
+    private StrokeStyle _strokeStyle = StrokeStyle.Solid;
 
     /// <summary>
     /// 当前文字字号（v0.4.1 Task 8）：工具条 A- / A+ 调整，夹在
@@ -208,6 +228,8 @@ public partial class EditorOverlay : Window
         UpdateColorSelection();
         SetFontSize(_fontSize);       // 初始化 A- / A+ 的可用状态与提示（Task 8）
         SelectDistanceUnit(_distanceUnit);  // 初始化测距单位按钮的文案与提示（Task 9）
+        SelectArrowhead(_arrowhead);  // 初始化头型按钮字形与提示（Task 11）
+        SelectStrokeStyle(_strokeStyle);    // 初始化线型按钮字形与提示（Task 11）
         SelectTool(EditorTool.Pen);   // 微信默认就是画笔
 
         Loaded += (_, _) =>
@@ -303,6 +325,7 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolAngle, tool == EditorTool.Angle);
         SetToolButton(ToolMagnifier, tool == EditorTool.Magnifier);
         SetToolButton(ToolWatermark, tool == EditorTool.Watermark);
+        SetToolButton(ToolPenHighlight, tool == EditorTool.PenHighlight);
 
         // 换工具时清掉测角的"半成品"：不然切走再切回来，会把一段陈旧的臂接上新拖拽，
         // 造出一个用户根本没画过的角。
@@ -312,8 +335,9 @@ public partial class EditorOverlay : Window
             _angleArmPx = null;
         }
 
-        // 马赛克/画笔擦除/画笔滤镜用十字光标更好涂；其它用默认箭头。
-        InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser or EditorTool.PenFilter
+        // 马赛克 / 画笔擦除 / 画笔滤镜 / 画笔高亮用十字光标更好涂；其它用默认箭头。
+        InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser
+            or EditorTool.PenFilter or EditorTool.PenHighlight
             ? Cursors.Cross
             : Cursors.Arrow;
     }
@@ -328,6 +352,121 @@ public partial class EditorOverlay : Window
         FilterKind.Brightness,
         FilterKind.Emboss,
     };
+
+    // ---------------- 箭头头型 / 线型循环（v0.4.1 Task 11） ----------------
+
+    /// <summary>
+    /// 头型循环顺序：**只放本任务实现的 6 种**（占位头型不进 UI——
+    /// 点一下换到"渲染时退化成箭头"的占位项，用户会以为按钮坏了）。
+    ///
+    /// 顺序按"外观差异"排，相邻两项一眼能看出区别：
+    /// 箭头 → 三角 → 空心三角 → 横杠 → 圆点 → 圆 → 菱形 → 回到箭头。
+    /// </summary>
+    private static readonly ArrowheadKind[] ArrowheadCycle =
+    {
+        ArrowheadKind.Arrow,
+        ArrowheadKind.Triangle,
+        ArrowheadKind.TriangleOutline,
+        ArrowheadKind.Bar,
+        ArrowheadKind.Dot,
+        ArrowheadKind.Circle,
+        ArrowheadKind.Diamond,
+    };
+
+    /// <summary>线型循环顺序。</summary>
+    private static readonly StrokeStyle[] StrokeStyleCycle =
+    {
+        StrokeStyle.Solid,
+        StrokeStyle.Dashed,
+        StrokeStyle.Dotted,
+    };
+
+    /// <summary>当前箭头头型（供验证读取）。</summary>
+    public ArrowheadKind CurrentArrowhead => _arrowhead;
+
+    /// <summary>当前箭头线型（供验证读取）。</summary>
+    public StrokeStyle CurrentStrokeStyle => _strokeStyle;
+
+    /// <summary>头型的中文名（ToolTip 与报告都用它）。</summary>
+    internal static string ArrowheadName(ArrowheadKind kind) => kind switch
+    {
+        ArrowheadKind.Arrow => "箭头",
+        ArrowheadKind.Triangle => "三角",
+        ArrowheadKind.TriangleOutline => "空心三角",
+        ArrowheadKind.Bar => "横杠",
+        ArrowheadKind.Dot => "圆点",
+        ArrowheadKind.Circle => "圆",
+        ArrowheadKind.Diamond => "菱形",
+        _ => "箭头",        // 占位头型退化成箭头，名字一致（不谎报"支持"）
+    };
+
+    /// <summary>线型的中文名。</summary>
+    internal static string StrokeStyleName(StrokeStyle style) => style switch
+    {
+        StrokeStyle.Dashed => "虚线",
+        StrokeStyle.Dotted => "点线",
+        _ => "实线",        // Solid 与未知值都当实线
+    };
+
+    /// <summary>头型按钮上的单字字形：一眼能看出当前是哪一类。</summary>
+    private static string ArrowheadGlyph(ArrowheadKind kind) => kind switch
+    {
+        ArrowheadKind.Arrow => "➤",
+        ArrowheadKind.Triangle => "▲",
+        ArrowheadKind.TriangleOutline => "△",
+        ArrowheadKind.Bar => "▬",
+        ArrowheadKind.Dot => "•",
+        ArrowheadKind.Circle => "●",
+        ArrowheadKind.Diamond => "◆",
+        _ => "➤",
+    };
+
+    /// <summary>线型按钮上的单字字形。</summary>
+    private static string StrokeStyleGlyph(StrokeStyle style) => style switch
+    {
+        StrokeStyle.Dashed => "┄",
+        StrokeStyle.Dotted => "⋯",
+        _ => "━",
+    };
+
+    private void OnCycleArrowhead(object sender, RoutedEventArgs e) =>
+        SelectArrowhead(NextArrowhead(_arrowhead));
+
+    private void OnCycleStrokeStyle(object sender, RoutedEventArgs e) =>
+        SelectStrokeStyle(NextStrokeStyle(_strokeStyle));
+
+    /// <summary>下一个头型（纯循环，末尾回到开头）。</summary>
+    internal static ArrowheadKind NextArrowhead(ArrowheadKind current)
+    {
+        var idx = Array.IndexOf(ArrowheadCycle, current);
+        // 当前值不在循环里（理论上不会）时从第一个开始，绝不返回越界下标。
+        if (idx < 0) return ArrowheadCycle[0];
+        return ArrowheadCycle[(idx + 1) % ArrowheadCycle.Length];
+    }
+
+    /// <summary>下一个线型（纯循环，末尾回到开头）。</summary>
+    internal static StrokeStyle NextStrokeStyle(StrokeStyle current)
+    {
+        var idx = Array.IndexOf(StrokeStyleCycle, current);
+        if (idx < 0) return StrokeStyleCycle[0];
+        return StrokeStyleCycle[(idx + 1) % StrokeStyleCycle.Length];
+    }
+
+    private void SelectArrowhead(ArrowheadKind kind)
+    {
+        // 占位头型收归成 Arrow：按钮永远只显示真实支持的 6 种之一，不谎报能力。
+        _arrowhead = ArrowheadGeometry.Normalize(kind);
+        BtnArrowhead.Content = ArrowheadGlyph(_arrowhead);
+        BtnArrowhead.ToolTip = $"箭头头型：{ArrowheadName(_arrowhead)}（点击切换）";
+    }
+
+    private void SelectStrokeStyle(StrokeStyle style)
+    {
+        _strokeStyle = style;
+        BtnStrokeStyle.Content = StrokeStyleGlyph(style);
+        BtnStrokeStyle.ToolTip = $"箭头线型：{StrokeStyleName(style)}（点击切换）";
+    }
+
 
     /// <summary>当前选中的滤镜种类（供验证读取）。</summary>
     public FilterKind CurrentFilterKind => _filterKind;
@@ -396,6 +535,7 @@ public partial class EditorOverlay : Window
     // ---- v0.4.1 放大镜族（Task 10）----
     private void OnToolMagnifier(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Magnifier);
     private void OnToolWatermark(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Watermark);
+    private void OnToolPenHighlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenHighlight);
 
     // ---------------- 测距单位循环（v0.4.1 Task 9） ----------------
 
@@ -590,6 +730,11 @@ public partial class EditorOverlay : Window
             var sp = ToSourcePixel(p);
             _penFilterPoints = new List<Vec2> { new(sp.X, sp.Y) };
         }
+        else if (_tool == EditorTool.PenHighlight)
+        {
+            var sp = ToSourcePixel(p);
+            _penHighlightPoints = new List<Vec2> { new(sp.X, sp.Y) };
+        }
 
         InkLayer.CaptureMouse();
         e.Handled = true;
@@ -632,6 +777,14 @@ public partial class EditorOverlay : Window
             return;
         }
 
+        if (_tool == EditorTool.PenHighlight && _penHighlightPoints is not null)
+        {
+            var sp = ToSourcePixel(p);
+            _penHighlightPoints.Add(new Vec2(sp.X, sp.Y));
+            RedrawInk(null, null, null, null, null, _penHighlightPoints);
+            return;
+        }
+
         RedrawInk(null, p);
     }
 
@@ -651,8 +804,11 @@ public partial class EditorOverlay : Window
                 PushIfMeaningful(new RectAnnotation(RectFrom(startPx, endPx), _color));
                 break;
 
+            // 箭头：头型/线型取工具条的当前值（v0.4.1 Task 11）。
+            // 已提交的箭头各自记住当时的头型/线型，改按钮不影响历史箭头。
             case EditorTool.Arrow:
-                PushIfMeaningful(new ArrowAnnotation(startPx, endPx, _color));
+                PushIfMeaningful(new ArrowAnnotation(
+                    startPx, endPx, _color, _arrowhead, _strokeStyle));
                 break;
 
             case EditorTool.Pen:
@@ -698,6 +854,33 @@ public partial class EditorOverlay : Window
 
             case EditorTool.Spotlight:
                 PushIfMeaningful(Spotlight(RectFrom(startPx, endPx), ellipse: true));
+                break;
+
+            // 画笔高亮（v0.4.1 Task 11）：像马赛克/画笔擦除一样靠涂抹。
+            //
+            // ⚠ 这里**不用 PushIfMeaningful**：Bounds 是「轨迹包围盒外扩半径」，
+            // 一个 5px 的一抖手也会得到 33×33 的 Bounds（半径 14 外扩两遍），
+            // 判据恒成立 → 单击就会给整图压暗、只留一个 28px 的亮点。
+            // 改用**真实轨迹长度**：连一个笔刷直径都没涂满的轨迹视为误触。
+            // （这与 Task 9 测量族改「真实臂长」是同一个道理，只是这里用轨迹跨度。）
+            case EditorTool.PenHighlight:
+                if (_penHighlightPoints is { Count: > 0 })
+                {
+                    var candidate = new PenHighlightAnnotation(
+                        _penHighlightPoints.ToList(), PenHighlightRadius,
+                        Color.FromRgb(0x1A, 0x1A, 0x1A), SpotlightOpacity, MosaicBlock);
+
+                    // 跨度判据：包围盒至少要比一个笔刷直径大，才算"真的涂了一段"。
+                    // 单点轨迹的 Bounds 是 2r×2r，正好等于直径，仍然会被丢——
+                    // 一次点击不该把整张图压暗。
+                    if (candidate.Bounds.Width > PenHighlightRadius * 2
+                        || candidate.Bounds.Height > PenHighlightRadius * 2)
+                    {
+                        _annotations.Push(candidate);
+                        UpdateUndoButtons();
+                    }
+                }
+                _penHighlightPoints = null;
                 break;
 
             // ---- v0.4.1 擦除族（Task 6）----
@@ -980,7 +1163,8 @@ public partial class EditorOverlay : Window
         Point? tentativeEnd,
         List<Vec2>? tentativeMosaic = null,
         List<Vec2>? tentativePenEraser = null,
-        List<Vec2>? tentativePenFilter = null)
+        List<Vec2>? tentativePenFilter = null,
+        List<Vec2>? tentativePenHighlight = null)
     {
         var keepTextBoxes = InkLayer.Children.OfType<TextBox>().ToList();
         InkLayer.Children.Clear();
@@ -994,9 +1178,11 @@ public partial class EditorOverlay : Window
             a.Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
-        // 矩形/箭头的拖动预览
+        // 矩形类的拖动预览（矩形 / 矩形擦除 / 矩形滤镜）。
+        // 箭头**不在**这里：它有自己的真实预览（见下方，Task 11），
+        // 原来的虚线**矩形**框对箭头毫无意义（箭头不是矩形）。
         if (_dragging && tentativeEnd is not null &&
-            (_tool == EditorTool.Rect || _tool == EditorTool.Arrow ||
+            (_tool == EditorTool.Rect ||
              _tool == EditorTool.RectEraser || _tool == EditorTool.RectFilter))
         {
             var rect = RectFrom(_dragStart, tentativeEnd.Value);
@@ -1021,6 +1207,18 @@ public partial class EditorOverlay : Window
             Canvas.SetLeft(preview, rect.X);
             Canvas.SetTop(preview, rect.Y);
             InkLayer.Children.Add(preview);
+        }
+
+        // 箭头拖动预览（v0.4.1 Task 11）：**直接复用 ArrowAnnotation.Render**，
+        // 于是拖动时看到的头型/线型与松手后落定的成图完全一致。
+        // 这比旧的虚线矩形框正确得多——用户换到空心三角时能在拖动中就看见。
+        // 代价是每帧一个临时对象，与测距预览同一个取舍（可接受）。
+        if (_dragging && tentativeEnd is not null && _tool == EditorTool.Arrow)
+        {
+            var from = ToSourcePixel(_dragStart);
+            var to = ToSourcePixel(tentativeEnd.Value);
+            new ArrowAnnotation(from, to, _color, _arrowhead, _strokeStyle)
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
         // v0.4.1 形状族 / 高亮族的拖动预览：用同样的虚线框，让用户看到将要框住的区域
@@ -1120,6 +1318,24 @@ public partial class EditorOverlay : Window
                 poly.Points.Add(c);
             }
             InkLayer.Children.Add(poly);
+        }
+
+        // 画笔高亮预览（v0.4.1 Task 11）：**复用 PenHighlightAnnotation.Render**，
+        // 于是"拖动时看到的带"与"烘焙后真正保持明亮的区域"是同一份几何
+        // （预览的线宽 = 2×半径，即真实的带；不是块）。
+        //
+        // 为什么预览不真画暗幕：预览拿不到图在画布上的显示矩形——本类的构造参数里
+        // 没有原图尺寸（SpotlightAnnotation 有，是因为它的洞只能由外框定义）。
+        // 用 layer 布局尺寸反推在未布局时是 0/NaN，用固定大魔数会画到图外
+        // （Task 5 简报明确标过这个 ⚠）。所以沿用画笔擦除/画笔滤镜的既有做法：
+        // 画一条半透明亮色宽带提示"这条带会保持明亮"，松手后像素级兑现。
+        if (_dragging && _tool == EditorTool.PenHighlight
+            && tentativePenHighlight is { Count: > 0 })
+        {
+            new PenHighlightAnnotation(
+                tentativePenHighlight, PenHighlightRadius,
+                Color.FromRgb(0x1A, 0x1A, 0x1A), SpotlightOpacity, MosaicBlock)
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
         // 放大镜拖动预览（v0.4.1 Task 10）：按下点固定为圆心，预览圈跟着鼠标长大。

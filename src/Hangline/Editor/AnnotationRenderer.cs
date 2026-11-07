@@ -80,6 +80,20 @@ public static class AnnotationRenderer
             }
         }
 
+        // 1c) 画笔高亮（v0.4.1 Task 11）：**轨迹带以内保持明亮、带以外压暗**。
+        //
+        //     必须在这里（像素阶段、矢量标注之前）：它的语义就是改像素。
+        //     也必须用 toDraw（擦除剔除之后）——否则被擦掉的画笔高亮还在压暗，
+        //     擦除在那块就完全失效了（与 Task 7 的滤镜同一个坑）。
+        //
+        //     选型说明见 PenHighlightMask 的类注释：几何 EvenOdd 挖洞要 300+
+        //     个子几何（一条长轨迹的块数），拖动重绘会卡；且块边缘是 9px 阶梯，
+        //     亮区比笔刷宽一圈。像素法 O(宽×高)、边界干净、能给字节级证据。
+        foreach (var a in toDraw.OfType<PenHighlightAnnotation>())
+        {
+            a.ApplyToPixels(pixels, w, h);
+        }
+
         // 2) 改完像素后重新组一张位图，再在上面画矢量标注。
         var mosaicApplied = new WriteableBitmap(
             BitmapSource.Create(w, h, source.DpiX, source.DpiY, PixelFormats.Bgra32, null, pixels, w * 4));
