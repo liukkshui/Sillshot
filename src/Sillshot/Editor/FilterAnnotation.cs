@@ -34,9 +34,6 @@ public abstract class FilterAnnotation : Annotation
         Strength = double.IsNaN(strength) ? 0.0 : Math.Clamp(strength, 0.0, 1.0);
     }
 
-    /// <summary>滤镜种类的中文名（供 UI / 验证读取）。</summary>
-    public string KindName => ImageFilters.DisplayName(Kind);
-
     /// <summary>
     /// 烘焙阶段不画任何东西——像素滤镜由 <see cref="AnnotationRenderer.Bake"/> 统一施加。
     /// 显式留空比不重写更清楚。
@@ -145,9 +142,6 @@ public sealed class PenFilterAnnotation : FilterAnnotation
 
     /// <summary>块大小（像素）。</summary>
     public int BlockSize => DefaultBlockSize;
-
-    /// <summary>实际生效的滤镜种类（高斯模糊 → 马赛克）。</summary>
-    public FilterKind EffectiveKind => ImageFilters.BrushKind(Kind);
 
     public override void Render(Canvas layer, double ox, double oy, double s)
     {
