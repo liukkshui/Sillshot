@@ -22,14 +22,29 @@ public sealed class ScrollCaptureOptions
 
     // ── 自动滚动 ──
 
-    /// <summary>初始滚动步长占帧高的比例（0.70 → 保留 30% 重叠）。</summary>
-    public double InitialStepRatio = 0.70;
+    /// <summary>
+    /// 初始滚动步长占帧高的比例。
+    ///
+    /// **不要设得太激进**：步长越大，两帧重叠越少，可用的匹配行数就越少。
+    /// 帧高 375 时 0.70 会让首轮只重叠 30%，再被 IgnoreTopRatio(12%) 吃掉顶部，
+    /// 实际可用重叠只剩 18% —— 记事本这类"每行 22px、窗口只显示 17 行"的场景会直接匹配失败。
+    /// 0.40 留出充足重叠，稳得多；跑顺了自适应会把步长自己调大。
+    /// </summary>
+    public double InitialStepRatio = 0.40;
 
-    /// <summary>自适应步长的目标重叠比例。</summary>
-    public double TargetOverlapRatio = 0.30;
+    /// <summary>
+    /// 自适应步长的目标重叠比例。
+    /// 取 50% 而不是 30%：留给 IgnoreTopRatio 与行对齐误差足够的余量。
+    /// </summary>
+    public double TargetOverlapRatio = 0.50;
 
-    /// <summary>自适应步长的修正系数。</summary>
-    public double WheelGain = 1.5;
+    /// <summary>
+    /// 自适应步长的修正系数。
+    /// 取 0.6 而不是 1.5：1.5 会让步长一两轮内就冲到帧高的 85%，
+    /// 记事本这类「一屏只有十几行」的窗口会直接滚过头（实测第二轮就到底了）。
+    /// 慢一点调整，宁可多滚几轮也不要一次跳过内容。
+    /// </summary>
+    public double WheelGain = 0.6;
 
     /// <summary>判定「画面停住」的位移门限（像素）。</summary>
     public int StableEpsilonPx = 2;

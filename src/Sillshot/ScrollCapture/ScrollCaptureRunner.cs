@@ -37,8 +37,23 @@ public sealed class ScrollCaptureRunner
     /// <summary>自动滚动已跑轮数（保险计数）。</summary>
     private int _autoRounds;
 
+    /// <summary>本轮注入滚轮后画面是否完全没变（= 到底的唯一可靠证据）。</summary>
+    private bool _screenFrozen;
+
+    /// <summary>单轮最多注入多少格滚轮，防止标定失准时一次滚过好几屏。</summary>
+    private const int MaxNotchesPerRound = 12;
+
+    /// <summary>自动滚动期间的光标接管（整个会话只持有一个，中途释放会打断滚轮路由）。</summary>
+    private CursorTakeover? _autoTakeover;
+
     /// <summary>自动滚动最多跑多少轮，到点强制收工。</summary>
     private const int _autoRoundCap = 120;
+
+    /// <summary>
+    /// 每格滚轮实际滚多少像素（实测标定）。初始 0 表示尚未标定，首轮用保守值。
+    /// 不同程序差别很大：记事本一行约 22px，浏览器一次可能滚好几行。
+    /// </summary>
+    private double _pxPerNotch;
 
     /// <summary>
     /// 全局键盘钩子：长截图期间截住 A / Enter / Esc。
@@ -212,6 +227,14 @@ public sealed class ScrollCaptureRunner
         _step = Math.Max(4, (int)(_grabber.Height * _options.InitialStepRatio));
         _endRounds = 0;
         _autoRounds = 0;
+        _pxPerNotch = 22.0;
+
+        // **整个自动滚动期间只接管一次光标**，不是每轮接管。
+        // 实测：每轮都 Take/Dispose（移过去→滚→移回来）时，只有第一轮生效，
+        // 之后滚轮全部石沉大海（画面 100% 不动）。频繁移动光标会让目标窗口的
+        // 鼠标悬停状态反复丢失，滚轮路由随之失效。
+        var (centerX, centerY) = (cx, cy);
+        _autoTakeover = CursorTakeover.Take(centerX, centerY);
 
         Log.Info($"自动滚动开始：中心=({cx},{cy}) 帧高={_grabber.Height} 步长={_step}");
 
@@ -252,15 +275,65 @@ public sealed class ScrollCaptureRunner
             var cy = grabber.ScreenY + grabber.Height / 2;
 
             StitchResult result;
-            using (var takeover = CursorTakeover.Take(cx, cy))
             {
-                var notches = Math.Max(1, _step / 48);   // 每格约 3 行、行高约 16px
-                Log.Debug($"自动滚动：发送 -{notches} 格（步长 {_step}）");
+                // 每格滚多少像素是**实测标定**出来的，不写死。
+                // 不同程序的行高差别很大（记事本约 22px × 1 行、浏览器可能是 3 行 × 40px），
+                // 写死"每格 48px"会导致有的程序滚过头（重叠不足 → 匹配失败 → 误判到底）。
+                var notches = Math.Max(1, (int)Math.Round(_step / Math.Max(8.0, _pxPerNotch)));
+
+                // 单轮最多发这么多格。不发上限的话，一旦 _pxPerNotch 被标定成很小的值
+                // （比如某程序一格只滚 3px），就会一次性发几十格、直接滚过好几屏，
+                // 重叠不足 → 匹配失败 → 误判到底。宁可多发几轮。
+                notches = Math.Min(notches, MaxNotchesPerRound);
+                Log.Debug($"自动滚动：发送 -{notches} 格（步长 {_step}px，每格 {_pxPerNotch:F1}px）");
+
+                // 注入前后各抓一帧比对：这是判断"滚轮到底有没有让画面动"的唯一直接证据。
+                grabber.GrabInto(frameBuffer);
+                var beforeRows = RowHash.ComputeRowSegmentHashes(
+                    frameBuffer, grabber.Width, 0, grabber.Height, 0);
+
+                // 注入前确认光标下到底是哪个窗口：滚轮是按光标位置路由的，
+                // 若命中覆盖层自己的窗口，滚轮就被它吞了、画面当然不动。
+                var pt = new NativeMethods.POINT { X = cx, Y = cy };
+                var underCursor = NativeMethods.WindowFromPoint(pt);
+                var rootUnder = NativeMethods.GetAncestor(underCursor, NativeMethods.GA_ROOT);
+                Log.Debug($"自动滚动：光标({cx},{cy}) 下 child={underCursor} root={rootUnder}");
+
+                // SetCursorPos 是异步的，紧接着发滚轮有概率还是投给旧位置（实测时灵时不灵）。
+
                 SendWheel(-notches);
                 await WaitForStableAsync();
+
                 grabber.GrabInto(frameBuffer);
+                var afterRows = RowHash.ComputeRowSegmentHashes(
+                    frameBuffer, grabber.Width, 0, grabber.Height, 0);
+                var sameRows = 0;
+                for (var i = 0; i < Math.Min(beforeRows.Length, afterRows.Length); i++)
+                {
+                    if (beforeRows[i] == afterRows[i]) sameRows++;
+                }
+                Log.Debug($"自动滚动：注入前后相同行 = {sameRows}/{beforeRows.Length}" +
+                          $"（{sameRows * 100.0 / Math.Max(1, beforeRows.Length):F1}%）");
+
                 result = stitcher.Append(frameBuffer);
                 Log.Debug($"自动滚动：{result.Status} dy={result.Dy} 重叠={result.OverlapRows} 内容={stitcher.ContentHeight}");
+
+                // 「到底」的唯一可靠证据是**画面在注入前后完全没变**。
+                // 只看 dy≈0 会误判：小步滚动（比如只滚了 5 行）也会报 dy=0，
+                // 但那明显还远没到底。所以这里用 sameRows 做判据，dy 只作参考。
+                _screenFrozen = sameRows >= beforeRows.Length;
+
+                // 用本轮实测位移校准「每格像素」：dy 是实际滚了多远，notches 是发了几格。
+                // 只采信「重叠充足」的那几轮：重叠太小说明这轮已经滚过头，dy 不可信，
+                // 拿它当标定会让 _pxPerNotch 越滚越小、下一轮发更多格、更容易过头（恶性循环）。
+                var overlapRatio = result.OverlapRows / (double)grabber.Height;
+                if (result.Status == StitchStatus.Ok && result.Dy > 8 && overlapRatio >= 0.30)
+                {
+                    var measured = result.Dy / (double)notches;
+                    // 标定值本身也夹在合理区间：每格至少 8px、最多 120px。
+                    measured = Math.Clamp(measured, 8.0, 120.0);
+                    _pxPerNotch = _pxPerNotch <= 0 ? measured : (_pxPerNotch * 0.6 + measured * 0.4);
+                }
             }
 
             if (result.Status == StitchStatus.HeightLimit)
@@ -269,7 +342,7 @@ public sealed class ScrollCaptureRunner
                 return;
             }
 
-            if (Math.Abs(result.Dy) <= 3 || result.Status == StitchStatus.NoOverlap)
+            if (_screenFrozen)
             {
                 _endRounds++;
                 if (_endRounds >= _options.EndRoundsRequired)
@@ -295,12 +368,14 @@ public sealed class ScrollCaptureRunner
             _endRounds = 0;
 
             // 自适应步长：按实际重叠调整，目标是 TargetOverlapRatio。
-            var gap = grabber.Height - Math.Abs(result.Dy);
+            var gap = grabber.Height - Math.Abs(result.Dy);   // 实际重叠行数
             var target = grabber.Height * _options.TargetOverlapRatio;
             _step = (int)Math.Clamp(
                 _step + (gap - target) * _options.WheelGain,
-                grabber.Height * 0.25,
-                grabber.Height * 0.85);
+                grabber.Height * 0.20,
+                // 上限 0.60（不是 0.85）：步长到 0.85 时重叠只剩 15%，
+                // 加上顶部跳过区就几乎无可匹配的行，必然匹配失败。留 40% 重叠才稳。
+                grabber.Height * 0.60);
 
             _overlay.UpdateStatus($"自动滚动…已拼 {stitcher.ContentHeight} px");
         }
@@ -349,6 +424,10 @@ public sealed class ScrollCaptureRunner
     {
         Log.Info($"自动滚动结束：{end}");
         _autoRunning = false;
+
+        // 释放光标接管：把光标还给用户原位置（整个会话只接管一次，这里统一收回）。
+        _autoTakeover?.Dispose();
+        _autoTakeover = null;
 
         // 自动滚动收工后把手动模式的抓帧定时器接回来：
         // 用户很可能还想自己继续滚几行，或者在降级后手动滚完。
@@ -444,6 +523,10 @@ public sealed class ScrollCaptureRunner
 
         _autoRunning = false;
 
+        // 中止（Esc）时也要把光标还回去，否则它会停在选区中央。
+        _autoTakeover?.Dispose();
+        _autoTakeover = null;
+
         _overlay.Close();
         _keyboard.Enabled = false;   // 立刻交还按键，别干扰用户正常操作
         _grabber?.Dispose();
@@ -458,20 +541,25 @@ public sealed class ScrollCaptureRunner
     }
 }
 
-/// <summary>光标接管：移到指定位置并隐藏，Dispose 时还原。ShowCursor 是引用计数，必须成对。</summary>
+/// <summary>
+/// 光标接管：把光标移到指定位置，Dispose 时还原位置。
+///
+/// **刻意不隐藏光标**（v0.4.0 实测结论）。
+/// 滚轮消息是按光标位置路由的：<c>ShowCursor(false)</c> 之后光标不再参与命中测试，
+/// 滚轮会被丢弃——实测注入前后画面 375/375 行完全相同，等于一格都没滚。
+/// 让光标在自动滚动期间可见，代价只是"屏幕上多一个箭头"，换来滚轮真的生效。
+/// </summary>
 public sealed class CursorTakeover : IDisposable
 {
     private readonly int _savedX, _savedY;
-    private bool _hidden, _disposed;
+    private bool _disposed;
 
     private CursorTakeover(int sx, int sy, int tx, int ty)
     {
-        _savedX = sx; _savedY = sy;
-        NativeMethods.ShowCursor(false);
-        _hidden = true;
+        _savedX = sx;
+        _savedY = sy;
         if (!NativeMethods.SetCursorPos(tx, ty))
         {
-            Dispose();
             throw new InvalidOperationException("SetCursorPos 失败");
         }
     }
@@ -486,7 +574,6 @@ public sealed class CursorTakeover : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_hidden) { NativeMethods.ShowCursor(true); _hidden = false; }
         NativeMethods.SetCursorPos(_savedX, _savedY);
     }
 }
