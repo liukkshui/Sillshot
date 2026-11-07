@@ -231,7 +231,8 @@ public partial class App : Application
     {
         if (_hotkeys is null) return false;
         if (_hotkeys.Register(1, next.HotkeyCapture) &&
-            _hotkeys.Register(2, next.HotkeyToggleLine))
+            _hotkeys.Register(2, next.HotkeyToggleLine) &&
+            _hotkeys.Register(5, next.HotkeyScrollCapture))
         {
             ApplyRuntimeConfig(next);
             _settings = next;
@@ -249,6 +250,7 @@ public partial class App : Application
         // 回滚到旧热键，保证旧的组合仍然生效。
         _hotkeys.Register(1, _settings.HotkeyCapture);
         _hotkeys.Register(2, _settings.HotkeyToggleLine);
+        _hotkeys.Register(5, _settings.HotkeyScrollCapture);
         return false;
     }
 
