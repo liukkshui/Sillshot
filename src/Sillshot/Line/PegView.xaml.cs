@@ -117,12 +117,6 @@ public partial class PegView : UserControl
     /// <summary>由 LineWindow.LayoutPegs 写入的绳子锚点 X（DIP）。</summary>
     public double CenterX { get; set; }
 
-    /// <summary>
-    /// 滚动时新进视口的相框的入场横向偏移（DIP）。由 LineWindow 逐帧衰减到 0；
-    /// 只作用于这个相框，绳子不受影响。
-    /// </summary>
-    public double EnterOffset { get; set; }
-
     /// <summary>相框本体相对 PegView 的矩形；命中测试/拖拽都以它为准。</summary>
     public Rect FrameBounds
     {

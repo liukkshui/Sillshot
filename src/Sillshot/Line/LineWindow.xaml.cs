@@ -69,28 +69,6 @@ public partial class LineWindow : Window
     private readonly DispatcherTimer _retractTimer;
     private readonly ShelfScroll _shelf;
     private readonly Sillshot.Core.ViewportPage _viewport;
-
-    /// <summary>
-    /// 每个渲染中的相框 → 它在 ordered 列表里的真实索引（v0.3.2）。
-    /// 槽位定位用真实索引而非 _ordered 的顺序下标：滚动到中段时可见集合不是从第 0 条起。
-    /// </summary>
-    private readonly Dictionary<Guid, int> _pegIndex = new();
-
-    /// <summary>滚动期摆动抑制状态（v0.3.2）：避免横向位移与 pendulum 打架。</summary>
-    private bool _swaySuppressed;
-
-    /// <summary>最近一次滚动的时间戳，用于判断"已经停稳了"。</summary>
-    private long _lastScrollAtTick;
-
-    /// <summary>滚动停稳后延时解除摆动抑制（约 120ms），避免刚停又滚的抖动。</summary>
-    private readonly DispatcherTimer _swayRelease;
-
-    /// <summary>
-    /// 连续像素滚动的布局器（v0.3.2 切片 A）。与 <see cref="_viewport"/> 并存：
-    /// 偏移量与滚动输入改由它接管，排布仍走 <see cref="_viewport"/> 的切片，
-    /// 等切片 B 再把排布也交给它。两侧各 1 张溢出。
-    /// </summary>
-    private readonly ScrollLayout _layout;
     /// <summary>常驻的光标轮询：条子静止时 ticker 会停，但"移开就收起"必须一直盯。</summary>
     private readonly DispatcherTimer _cursorWatch;
     private DateTime _lastTick;
@@ -108,6 +86,12 @@ public partial class LineWindow : Window
     private bool _closed;
     private int _loggedPegCount = -1;
     private double _loggedWidth = -1;
+
+    /// <summary>滚动期摆动抑制状态（v0.3.6）：避免横向位移与 pendulum 打架。</summary>
+    private bool _swaySuppressed;
+
+    /// <summary>滚动停稳后延时解除摆动抑制（约 120ms），避免刚停又滚的抖动。</summary>
+    private readonly DispatcherTimer _swayRelease;
 
     public bool IsOpen { get; private set; }
 
@@ -164,21 +148,7 @@ public partial class LineWindow : Window
         _options = options ?? PegOptions.Default;
         Geometry = geometry;
         _viewport = new Sillshot.Core.ViewportPage(VisibleCount);
-        // 第三个参数 = 两侧溢出张数。v0.3.5 起取消溢出（0）：屏幕边缘不再露半张，
-        // 只渲染完整一屏，槽宽自动铺满。
-        _layout = new ScrollLayout(geometry.DipWidth, VisibleCount, 0);
         _shelf = new ShelfScroll(this);
-
-        // 滚动停稳后 ~120ms 解除摆动抑制，恢复自然回摆。
-        _swayRelease = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(120)
-        };
-        _swayRelease.Tick += (_, _) =>
-        {
-            _swayRelease.Stop();
-            if (!_closed) SetSwaySuppressed(false);
-        };
 
         // WPF 的 Left/Top/Width/Height 全是 DIP，这里只当作创建窗口时的提示；
         // 真实外框在 SourceInitialized 里用 SetWindowPos 按物理像素钉死。
@@ -194,6 +164,19 @@ public partial class LineWindow : Window
             Interval = TimeSpan.FromMilliseconds(8)
         };
         _ticker.Tick += OnTick;
+
+        // 滚动停稳后 ~120ms 解除摆动抑制，恢复自然回摆。
+        _swayRelease = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(120)
+        };
+        _swayRelease.Tick += (_, _) =>
+        {
+            _swayRelease.Stop();
+            if (_closed) return;
+            _swaySuppressed = false;
+            foreach (var peg in _ordered) peg.SuppressSway = false;
+        };
 
         // 「离开收起」：鼠标移出条子后启动 400ms 计时，tick 到点且鼠标确已不在条子上才收起；
         // 鼠标一回到条子上就取消，防止误收正在操作/刚截完图鼠标还停在屏顶的条子。
@@ -358,21 +341,12 @@ public partial class LineWindow : Window
 
         var newestId = NewestShotId();
 
-        // v0.3.2：渲染窗口改由 ScrollLayout 决定 —— 完整可见 VisibleCount 张，
-        // 左右各多 1 张溢出（半张露在边缘），溢出的同样是真实 PegView。
-        // _viewport 仍同步维护，供旧的 ViewOffset/ViewCount 读数继续工作。
+        // 视口分页：只有 [ViewOffset, ViewOffset+VisibleCount) 的条目被渲染，其余在绳上
+        // 但屏幕外（不创建 PegView，节约）。SetLength 顺带把 ViewOffset clamp 回合法范围。
         _viewport.VisibleCount = Math.Clamp(VisibleCount, 1, 20);
         _viewport.SetLength(ordered.Count);
-
-        _layout.SetItemCount(ordered.Count);
-        var visibleIdx = _layout.VisibleIndices();
-        var window = visibleIdx.Select(i => ordered[i]).ToList();
-
-        // 每个渲染中的相框 → 它在 ordered 里的**真实索引**。
-        // 槽位定位必须用它，不能用 _ordered 的顺序下标：滚动到中段时可见集合从第 1 条起，
-        // 顺序下标 0 对应的其实是真实索引 1，用 0 会算错槽位。
-        _pegIndex.Clear();
-        for (var k = 0; k < visibleIdx.Count; k++) _pegIndex[window[k].Id] = visibleIdx[k];
+        var windowStart = _viewport.Offset;
+        var window = ordered.Skip(windowStart).Take(_viewport.Count).ToList();
 
         // 只拆真的离开视口（或不复存在）的相框；留下的复用实例，摆动/指针状态都不丢。
         var keep = new HashSet<Guid>(window.Select(s => s.Id));
@@ -391,9 +365,7 @@ public partial class LineWindow : Window
             {
                 peg = new PegView(shot, _store, AllowTempFiles, _options)
                 {
-                    Tone = _tone,
-                    // 滚动中新建的相框要继承当前的抑制状态，否则它会独自摆起来。
-                    SuppressSway = _swaySuppressed
+                    Tone = _tone
                 };
                 // 相框自己发起动画（往下拽、松手回弹）时，条子得把 ticker 拉起来。
                 peg.AnimationNeeded += StartTicking;
@@ -452,31 +424,32 @@ public partial class LineWindow : Window
             return;
         }
 
-        // 布局模型：每个相框占一个等宽槽、在槽内水平居中，整体按 _layout.Offset 左移，
-        // 于是滚动就是纯位移——不重建、不跳张、跟手。
-        //
-        // 槽宽规则（v0.3.5 起取消了「两侧溢出一张」的方案）：
-        //   **槽宽 = 视口宽 / 渲染张数**，永远铺满整屏、边缘不留半张。
-        //
-        // 为什么取消溢出：那半张会挤压正常相框间距，条目不足时右边还会空出一大截，
-        // 实测反而更难用。
-        var rendered = Math.Max(1, _ordered.Count);
-        var slotWidth = width / rendered;
-        _layout.SetItemWidth(slotWidth);
+        const double side = 24;
+        const double maxSpacing = 260;
+        var maxPeg = _ordered.Max(p => p.Width);
+        var usable = Math.Max(0, width - side * 2 - maxPeg);
+
+        // 空间不够时允许相框叠压（步长缩小），但绝不飞到屏幕外；空间富余时也不摊得太开。
+        var spacing = _ordered.Count > 1 ? Math.Min(maxSpacing, usable / (_ordered.Count - 1)) : 0;
+
+        // 整排水平居中，并在窄屏时保底间距，避免摆动时两两叠压。
+        var minSpacing = maxPeg * 1.2;
+        if (_ordered.Count > 1)
+        {
+            spacing = Math.Min(maxSpacing, Math.Max(minSpacing, usable / (_ordered.Count - 1)));
+        }
+        var rowWidth = (_ordered.Count - 1) * spacing + maxPeg;
+        var startX = Math.Max(side, (width - rowWidth) / 2);
+
         var centers = new List<double>(_ordered.Count);
-        // 悬垂：挂载越多绳子中段坠得越狠。weight 用**屏上实际张数**（v0.3.2 起），
-        // 不再是全库张数——只挂 1 张时绳子不该按 50 张的重量垂下来。
-        var weight = _ordered.Count;
+        // 悬垂：挂载越多（weight 越大）绳子中段坠得越狠。所有挂载点按各自 x 用 SagAt
+        // 求 y 下坠，相框夹子中心和绳子折点同步下移，视觉上"绳子坠着相框一起沉"。
+        var weight = _store.Shots.Count;
         var maxSag = SuspensionLine.MaxSag(width, weight, baseSag: 10, capacity: 100);
         var sags = new double[_ordered.Count];
         for (var i = 0; i < _ordered.Count; i++)
         {
-            // 用**真实索引**定位槽位（见 _pegIndex 注释）；取不到时退回顺序下标。
-            var realIndex = _pegIndex.TryGetValue(_ordered[i].Shot.Id, out var ri) ? ri : i;
-
-            // 第 realIndex 个槽：以「视口左缘」为基准，减去连续偏移。
-            // 槽宽已经缩窄（见上文），所以两侧溢出张的中心仍落在屏幕内、可被鼠标命中。
-            var center = slotWidth * (realIndex + 0.5) - _layout.Offset;
+            var center = startX + maxPeg / 2 + i * spacing;
             centers.Add(center);
             _ordered[i].CenterX = center;
             Canvas.SetLeft(_ordered[i], center - _ordered[i].Width / 2);
@@ -660,11 +633,12 @@ public partial class LineWindow : Window
         // 滚动过渡：只让**相框**横向滑一下，绳子保持不动。
         // 之前把 RenderTransform 加在 Stage 上，而绳子是 Stage 的子元素，
         // 于是整条绳跟着一起平移，视觉上像绳子被拖着走，很别扭。
+        //
+        // v0.3.6：这是**唯一**的横向位移通道。早先还有个 EnterOffset 逐帧衰减，
+        // 两条位移各自衰减、互相拉扯，就是"频繁滚动时动画打架"的根源，已移除。
         var scrollSettled = _scrollSlide.Step(dt);
         if (scrollSettled) _scrollSlide.JumpTo(0);
-        var entering = DecayEnterOffsets();
         ApplyScrollOffset(_scrollSlide.Value);
-        if (entering) scrollSettled = false;   // 还有相框没滑到位，继续 tick
 
         var pegsSettled = true;
         foreach (var peg in _ordered)
@@ -913,75 +887,30 @@ public partial class LineWindow : Window
     // 这样滚动既不挡窗口其余区域，也保持 region 裁走的地方「点击穿透」的现有行为
     // （本窗口 WindowStyle=None 无系统标题栏按钮，但命中收紧到绳带同样安全）。
 
-    /// <summary>连续滚动偏移（像素，v0.3.2 切片 A）。供验证与回弹逻辑读取。</summary>
-    public double LayoutOffset => _layout.Offset;
-
-    /// <summary>
-    /// 连续像素滚动（滚轮 / 拖绳 / 触摸板统一入口，v0.3.2 切片 A）。
-    /// 与旧的 <see cref="ScrollBy"/> 的区别：这里 delta 是**像素**，偏移保持小数，
-    /// 不存在「一次跳一整张」的限位。
-    ///
-    /// 关键：滚动**不重建**相框，只按新偏移重算位置——复用现有 PegView 实例，
-    /// 所以是连续跟手的滑动，而不是整屏换页后的重新挂载。
-    /// </summary>
-    public void ScrollByPixels(double delta)
-    {
-        if (_closed) return;
-        var before = _layout.Offset;
-        _layout.ScrollByPixels(delta);
-        if (Math.Abs(_layout.Offset - before) < 0.01) return;
-
-        // 滚动到条目边界时，可见索引集合会变（新的条目进来、旧的出去），
-        // 这时必须重建一组 PegView 实例；集合没变时只重排，保持跟手。
-        var needRebuild = _layout.VisibleIndices().Count != _ordered.Count;
-        if (needRebuild) RebuildPegs();
-        else LayoutPegs();
-
-        // 滚动期抑制相框摆动（v0.3.2）：不抑制的话横向位移会和 pendulum 叠加成抖动。
-        SetSwaySuppressed(true);
-        _lastScrollAtTick = Environment.TickCount64;
-        _swayRelease.Stop();
-        _swayRelease.Start();
-
-        // 过渡位移方向：内容往滚动的反方向滑一下（沿用既有手感的符号约定）。
-        var d = _layout.Offset > before ? 1 : -1;
-        PlayScrollSlide(-d);
-    }
-
-    /// <summary>批量切换所有相框的摆动抑制状态。</summary>
-    private void SetSwaySuppressed(bool suppressed)
-    {
-        if (_swaySuppressed == suppressed) return;
-        _swaySuppressed = suppressed;
-        foreach (var peg in _ordered) peg.SuppressSway = suppressed;
-    }
-
-    /// <summary>
-    /// 松手/滚轮停下后把越界偏移夹回合法区间。
-    /// 返回 true 表示确实发生过越界（调用方可据此记日志）。
-    ///
-    /// 注：v0.3.5 一度做过弹簧回弹动画，但按用户要求「只要编辑 + 无极滚动，其他都不要」，
-    /// 这里回到最简单的夹紧——越界立刻归位，不发生额外动画。
-    /// </summary>
-    public bool SettleScroll()
-    {
-        if (_closed) return false;
-        var settled = _layout.Settle();
-        if (!settled) return false;
-
-        if (_layout.VisibleIndices().Count != _ordered.Count) RebuildPegs();
-        else LayoutPegs();
-        return true;
-    }
-
-    /// <summary>
-    /// 每帧把回弹弹簧推进一格，并把结果写回布局偏移。
     /// <summary>滚轮/拖绳/触摸板统一入口：偏移移 delta 步，动了才重建视口。</summary>
     public void ScrollBy(int delta)
     {
         if (_closed) return;
-        // v0.3.2：整数条目步进改为按条目宽换算成连续像素，真正的滚动由 ScrollByPixels 接管。
-        ScrollByPixels(delta * _layout.ItemWidth);
+        var before = _viewport.Offset;
+        _viewport.ScrollBy(delta);
+        if (_viewport.Offset == before) return;
+
+        // **先重建视口，再起过渡位移**。顺序不能反：
+        // 如果先起动画再重建，位移作用的还是即将被销毁的旧相框，新相框凭空出现、
+        // 旧相框带着位移消失 —— 这就是"频繁滚动时卡住不显示"的来源。
+        RebuildPegs();
+
+        // 方向 d = 新 offset - 旧 offset（1=往后看，-1=往前看）。
+        // 内容应该往滚动方向的反方向滑一下，所以位移取 -d * 一段距离。
+        var d = _viewport.Offset > before ? 1 : -1;
+
+        // 滚动期抑制相框摆动：连续快速滚动时，pendulum 的摆角会和横向位移叠加成抖动。
+        SuppressSwayDuringScroll();
+
+        // 只走**一条**横向过渡通道（_scrollSlide 弹簧）。
+        // 早先这里还额外给每个相框设 EnterOffset，两条位移各自衰减、速度不同，
+        // 在同一帧里互相拉扯——这就是"频繁滚动时动画打架"的根源。已经去掉。
+        PlayScrollSlide(-d);
     }
 
     /// <summary>
@@ -998,8 +927,11 @@ public partial class LineWindow : Window
     }
 
     /// <summary>
-    /// 把滚动位移 + 入场偏移写到每个相框的 Canvas.Left 上（叠在 LayoutPegs 算出的基础位置之上）。
+    /// 把滚动过渡位移写到每个相框的 Canvas.Left 上（叠在 LayoutPegs 算出的基础位置之上）。
     /// 只碰相框，不碰 Stage，也不碰绳子 —— 这是"绳子不跟着滚"的关键。
+    ///
+    /// 这里**只有一条**位移通道（offset）。早先还叠了一个 peg.EnterOffset，
+    /// 两条位移各自衰减、互相拉扯，是"频繁滚动动画打架"的根源，已移除。
     /// </summary>
     private void ApplyScrollOffset(double offset)
     {
@@ -1008,24 +940,24 @@ public partial class LineWindow : Window
             var bodyWidth = peg.FrameBounds.Width;
             var bodyLeft = peg.CenterX - bodyWidth / 2;
             var padLeft = (peg.Width - bodyWidth) / 2;
-            Canvas.SetLeft(peg, bodyLeft - padLeft + offset + peg.EnterOffset);
+            Canvas.SetLeft(peg, bodyLeft - padLeft + offset);
         }
     }
 
     /// <summary>
-    /// 入场偏移逐帧收敛到 0（每帧衰减 55%），让滚动进来的相框有个短促的滑入，
-    /// 而不是凭空闪现。返回 true 表示还有相框没到位（ticker 要继续跑）。
+    /// 滚动期抑制相框摆动（v0.3.6）。
+    /// 连续快速滚动时 pendulum 的摆角会和横向位移叠加成抖动，滚动期间把它压住，
+    /// 停手约 120ms 后自动恢复。和滚动过渡弹簧是两个独立通道，互不干扰。
     /// </summary>
-    private bool DecayEnterOffsets()
+    private void SuppressSwayDuringScroll()
     {
-        var any = false;
-        foreach (var peg in _ordered)
+        if (!_swaySuppressed)
         {
-            if (Math.Abs(peg.EnterOffset) < 0.5) { peg.EnterOffset = 0; continue; }
-            peg.EnterOffset *= 0.45;
-            any = true;
+            _swaySuppressed = true;
+            foreach (var peg in _ordered) peg.SuppressSway = true;
         }
-        return any;
+        _swayRelease.Stop();
+        _swayRelease.Start();
     }
 
     /// <summary>当前鼠标在窗口内的 DIP 坐标是否落在允许滚动的绳带 y 范围。</summary>
