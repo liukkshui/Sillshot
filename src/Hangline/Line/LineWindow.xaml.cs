@@ -76,6 +76,15 @@ public partial class LineWindow : Window
     /// </summary>
     private readonly Dictionary<Guid, int> _pegIndex = new();
 
+    /// <summary>滚动期摆动抑制状态（v0.3.2）：避免横向位移与 pendulum 打架。</summary>
+    private bool _swaySuppressed;
+
+    /// <summary>最近一次滚动的时间戳，用于判断"已经停稳了"。</summary>
+    private long _lastScrollAtTick;
+
+    /// <summary>滚动停稳后延时解除摆动抑制（约 120ms），避免刚停又滚的抖动。</summary>
+    private readonly DispatcherTimer _swayRelease;
+
     /// <summary>
     /// 连续像素滚动的布局器（v0.3.2 切片 A）。与 <see cref="_viewport"/> 并存：
     /// 偏移量与滚动输入改由它接管，排布仍走 <see cref="_viewport"/> 的切片，
@@ -157,6 +166,17 @@ public partial class LineWindow : Window
         _viewport = new Hangline.Core.ViewportPage(VisibleCount);
         _layout = new ScrollLayout(geometry.DipWidth, VisibleCount, 1);
         _shelf = new ShelfScroll(this);
+
+        // 滚动停稳后 ~120ms 解除摆动抑制，恢复自然回摆。
+        _swayRelease = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(120)
+        };
+        _swayRelease.Tick += (_, _) =>
+        {
+            _swayRelease.Stop();
+            if (!_closed) SetSwaySuppressed(false);
+        };
 
         // WPF 的 Left/Top/Width/Height 全是 DIP，这里只当作创建窗口时的提示；
         // 真实外框在 SourceInitialized 里用 SetWindowPos 按物理像素钉死。
@@ -369,7 +389,9 @@ public partial class LineWindow : Window
             {
                 peg = new PegView(shot, _store, AllowTempFiles, _options)
                 {
-                    Tone = _tone
+                    Tone = _tone,
+                    // 滚动中新建的相框要继承当前的抑制状态，否则它会独自摆起来。
+                    SuppressSway = _swaySuppressed
                 };
                 // 相框自己发起动画（往下拽、松手回弹）时，条子得把 ticker 拉起来。
                 peg.AnimationNeeded += StartTicking;
@@ -926,9 +948,23 @@ public partial class LineWindow : Window
         if (needRebuild) RebuildPegs();
         else LayoutPegs();
 
+        // 滚动期抑制相框摆动（v0.3.2）：不抑制的话横向位移会和 pendulum 叠加成抖动。
+        SetSwaySuppressed(true);
+        _lastScrollAtTick = Environment.TickCount64;
+        _swayRelease.Stop();
+        _swayRelease.Start();
+
         // 过渡位移方向：内容往滚动的反方向滑一下（沿用既有手感的符号约定）。
         var d = _layout.Offset > before ? 1 : -1;
         PlayScrollSlide(-d);
+    }
+
+    /// <summary>批量切换所有相框的摆动抑制状态。</summary>
+    private void SetSwaySuppressed(bool suppressed)
+    {
+        if (_swaySuppressed == suppressed) return;
+        _swaySuppressed = suppressed;
+        foreach (var peg in _ordered) peg.SuppressSway = suppressed;
     }
 
     /// <summary>把越界偏移拉回合法区间；返回 true 表示调用方应播回弹动画。</summary>
