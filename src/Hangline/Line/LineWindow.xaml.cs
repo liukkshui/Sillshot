@@ -79,6 +79,18 @@ public partial class LineWindow : Window
     /// <summary>滚动期摆动抑制状态（v0.3.2）：避免横向位移与 pendulum 打架。</summary>
     private bool _swaySuppressed;
 
+    /// <summary>
+    /// 回弹弹簧（v0.3.5）：状态是「当前偏移相对合法端点的距离」，
+    /// 收敛到 0 即回到合法位置。与滚动过渡的 _scrollSlide 是两个独立通道。
+    /// </summary>
+    private readonly Spring _rebound = new(0) { Stiffness = 160, Damping = 20 };
+
+    /// <summary>是否正在播回弹动画。</summary>
+    private bool _rebounding;
+
+    /// <summary>本次回弹的固定终点（松手时算好，动画期间不变）。</summary>
+    private double _reboundTo;
+
     /// <summary>最近一次滚动的时间戳，用于判断"已经停稳了"。</summary>
     private long _lastScrollAtTick;
 
@@ -677,14 +689,17 @@ public partial class LineWindow : Window
         ApplyScrollOffset(_scrollSlide.Value);
         if (entering) scrollSettled = false;   // 还有相框没滑到位，继续 tick
 
+        // v0.3.5：两端弹性回弹。弹簧没停就继续 tick，停了才算可收工。
+        var reboundSettled = StepRebound(dt);
+
         var pegsSettled = true;
         foreach (var peg in _ordered)
         {
             if (!peg.StepSway(dt)) pegsSettled = false;
         }
 
-        // 滑入/滑出停稳还不算完：还有任何相框在摆、或滚动过渡没停，就要继续 tick。
-        if (slideSettled && pegsSettled && scrollSettled)
+        // 滑入/滑出停稳还不算完：还有任何相框在摆、或滚动过渡/回弹没停，就要继续 tick。
+        if (slideSettled && pegsSettled && scrollSettled && reboundSettled)
         {
             _ticker.Stop();
             Log.Debug($"ticker settled device={DeviceName} target={_spring.Target:0.##} slideY={Slide.Y:0.##}");
@@ -967,8 +982,61 @@ public partial class LineWindow : Window
         foreach (var peg in _ordered) peg.SuppressSway = suppressed;
     }
 
-    /// <summary>把越界偏移拉回合法区间；返回 true 表示调用方应播回弹动画。</summary>
-    public bool SettleScroll() => _layout.Settle();
+    /// <summary>
+    /// 松手/滚轮停下后把越界偏移**弹回**合法区间（v0.3.5）。
+    ///
+    /// 不再瞬间归位：记下"当前越界偏移 → 合法端点"这段距离，交给弹簧逐帧回弹，
+    /// 视觉上就是内容被轻轻弹回去（像浏览器滚到顶/底继续拉再松手）。
+    ///
+    /// 没越界就什么都不做，返回 false。
+    /// </summary>
+    public bool SettleScroll()
+    {
+        if (_closed) return false;
+        if (!_layout.IsOverscrolled) return false;
+
+        // 注意顺序：先读目标的合法端点，再用它当弹簧终点。
+        // ReboundTarget 不改变当前偏移，所以此刻 _layout.Offset 仍是越界值。
+        var from = _layout.Offset;
+        var to = _layout.ReboundTarget;
+
+        _rebound.JumpTo(from - to);   // 用「相对目标的偏移量」当弹簧状态，收敛到 0 即归位
+        _rebound.Target = 0;
+        _reboundTo = to;              // 终点固定，动画期间不重算（否则越过合法点后基准会漂）
+        _rebounding = true;
+        StartTicking();
+        Log.Debug($"回弹 device={DeviceName} from={from:0.##} to={to:0.##}");
+        return true;
+    }
+
+    /// <summary>
+    /// 每帧把回弹弹簧推进一格，并把结果写回布局偏移。
+    /// </summary>
+    /// <returns>true 表示回弹已停止。</returns>
+    private bool StepRebound(double dt)
+    {
+        if (!_rebounding) return true;
+
+        var settled = _rebound.Step(dt);
+        if (settled) _rebound.JumpTo(0);
+
+        // 弹簧值 =「当前偏移相对固定终点的距离」，加回终点即真实偏移。
+        // 终点必须用松手时算好的 _reboundTo，不能每帧读 ReboundTarget ——
+        // 一旦越过合法点，target 会变成「自身」，基准就漂了、回弹会卡住不动。
+        _layout.Offset = _reboundTo + _rebound.Value;
+
+        if (_layout.VisibleIndices().Count != _ordered.Count) RebuildPegs();
+        else LayoutPegs();
+
+        if (settled)
+        {
+            _rebounding = false;
+            _layout.Offset = _reboundTo;    // 精确落在端点上，不留浮点尾巴
+            LayoutPegs();
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>滚轮/拖绳/触摸板统一入口：偏移移 delta 步，动了才重建视口。</summary>
     public void ScrollBy(int delta)
