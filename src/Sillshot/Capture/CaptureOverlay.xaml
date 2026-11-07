@@ -10,6 +10,16 @@
         <Image x:Name="Frozen" Stretch="Fill"
                RenderOptions.BitmapScalingMode="NearestNeighbor"/>
         <Canvas>
+            <!-- 嗅探高亮：光标悬停到某个窗口/控件时，用它标出将被采纳的区域。
+                 放在 Dim 之前 → 它被压暗层盖住的是**区域外**，框内保持原样。
+                 暖黄（E8B33A）与白色 Sel 区分：白框=你自己拖的，黄框=嗅探命中的。
+                 刻意不加半透明 Fill：那会让底下内容看不清，用户没法判断要不要截这块。 -->
+            <Rectangle x:Name="SniffBox" Stroke="#7FE8B33A" StrokeThickness="2"
+                       Fill="Transparent" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Border x:Name="SniffTag" Background="#E61C1C22" CornerRadius="4" Padding="6,2"
+                    Visibility="Collapsed" IsHitTestVisible="False">
+                <TextBlock x:Name="SniffText" Foreground="#FFE8B33A" FontSize="11"/>
+            </Border>
             <!-- 暗幕：只在框选时压暗未选区，浓度刻意很淡（0x24 约 14%），
                  保证用户仍能清楚看到屏幕内容再决定截哪里。 -->
             <Path x:Name="Dim" Fill="#24000000"/>
