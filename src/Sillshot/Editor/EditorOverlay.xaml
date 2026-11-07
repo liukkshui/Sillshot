@@ -129,6 +129,19 @@
                                 Click="OnCycleFilterKind"/>
                     </StackPanel>
 
+                    <!-- 组 3d：v0.4.1 测量族（Task 9）：测距 / 测角 + 测距单位循环。
+                         测距单位按钮的文案由代码按当前单位赋值（px / cm / mm / in），
+                         另外 4 种（m / km / pt / ft）留在 Measurement 的完整能力里但不进 UI。
+                         测角固定「度 + 1 位小数」，没有单位按钮。 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolDistance" Content="↔" ToolTip="测距（拖一条线，长度贴在旁边）" Style="{StaticResource ToolButton}"
+                                Click="OnToolDistance"/>
+                        <Button x:Name="ToolAngle" Content="∠" ToolTip="测角（拖两次：先拖一条臂，再拖另一条臂）" Style="{StaticResource ToolButton}"
+                                Click="OnToolAngle"/>
+                        <Button x:Name="BtnUnit" Content="px" ToolTip="测距单位：px（点击切换 px / cm / mm / in）" Style="{StaticResource ToolButton}"
+                                Click="OnCycleDistanceUnit"/>
+                    </StackPanel>
+
                     <!-- 组 4：撤销 / 重做 / OCR -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
                         <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"

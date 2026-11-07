@@ -44,6 +44,12 @@ public enum EditorTool
     // 不能再复用来做对话气泡，否则会把既有工具的含义偷换掉。对话气泡单独叫 ChatBubble。
     ChatBubble,   // 对话气泡：拖出椭圆主体，尾巴在底部居中、尖朝下
     Bracket,      // 括号包注：拖框，左右两侧各一个「⌐」
+
+    // ---- v0.4.1 测量族（Task 9）----
+    // 注意：这两个工具**不是**图形标注，数值由 Core 的 Measurement 换算，
+    // 标签位置也由 Core 算（DistanceLabelAnchor / AngleLabelAnchor），UI 层只负责画。
+    Distance,     // 测距：拖一条线，中点上方（陡线则右侧）贴长度标签
+    Angle,        // 测角：**两段拖拽**——先拖一条臂，再拖另一条臂
 }
 
 /// <summary>
@@ -88,12 +94,17 @@ public partial class EditorOverlay : Window
     /// <summary>画笔滤镜的笔刷半径（图像像素）。与马赛克同宽，覆盖范围看起来一致。</summary>
     private const double PenFilterRadius = 14;
 
-    /// <summary>
-    /// 滤镜强度（v0.4.1 Task 7）：**不做 UI，固定 0.6**（简报指定的取舍）。
-    /// 0.6 在六种滤镜上都"看得见效果、又不至于过火"：马赛克块 12 像素、
-    /// 模糊半径 7、亮度提亮 153。
-    /// </summary>
+    /// <summary>滤镜强度（v0.4.1 Task 7）：**不做 UI，固定 0.6**（简报指定的取舍）。</summary>
     private const double FilterStrength = 0.6;
+
+    /// <summary>
+    /// 测量类工具的最小有效长度（图像像素，v0.4.1 Task 9）。
+    ///
+    /// 测距/测角的 <see cref="Annotation.Bounds"/> 都带外扩（20 / 40 px），
+    /// 宽高恒 >= 3，<c>PushIfMeaningful</c> 那条「太小的误点」判据对它们失效。
+    /// 所以这两个工具改用**真实臂长**当判据：小于 3 像素的一抖手不算量到了东西。
+    /// </summary>
+    private const double MinMeasureLengthPx = 3;
 
     /// <summary>当前选中的滤镜种类（工具条的「滤镜种类」循环按钮切换）。</summary>
     private FilterKind _filterKind = FilterKind.Mosaic;
@@ -113,6 +124,25 @@ public partial class EditorOverlay : Window
 
     /// <summary>聚光灯/高亮的暗幕不透明度（0=不压暗，1=纯黑）。</summary>
     private const double SpotlightOpacity = 0.64;
+
+    /// <summary>
+    /// 测距当前单位（v0.4.1 Task 9）：工具条的「单位」循环按钮轮换。
+    /// 只走 <see cref="Measurement.UiDistanceUnits"/> 这 4 种（px/cm/mm/in）——
+    /// 其余 4 种（m/km/pt/ft）在 <see cref="Measurement"/> 里完整可用，但**不进 UI**。
+    /// 只影响之后新画的测距；已提交的测距各自记住自己的单位（撤销语义不变）。
+    /// </summary>
+    private DistanceUnit _distanceUnit = DistanceUnit.Px;
+
+    /// <summary>
+    /// 测角的「第一段拖拽」结果（顶点 + 第一条臂），等第二段拖拽来了才成标注。
+    ///
+    /// 为什么测角要**两段拖拽**而测距只要一段：一个角度需要顶点 + 两条臂，
+    /// 一次拖拽只能给出两个点（顶点 + 一条臂）。简报的构造签名
+    /// <c>AngleAnnotation(vertex, a, b, …)</c> 也是三个点。
+    /// 第一段拖完后先把顶点与第一臂留住，第二段拖拽落点即第二臂端点。
+    /// </summary>
+    private Vec2? _angleVertexPx;
+    private Vec2? _angleArmPx;
 
     public EditorOverlay(BitmapSource shot)
     {
@@ -141,6 +171,7 @@ public partial class EditorOverlay : Window
         UpdateUndoButtons();
         UpdateColorSelection();
         SetFontSize(_fontSize);       // 初始化 A- / A+ 的可用状态与提示（Task 8）
+        SelectDistanceUnit(_distanceUnit);  // 初始化测距单位按钮的文案与提示（Task 9）
         SelectTool(EditorTool.Pen);   // 微信默认就是画笔
 
         Loaded += (_, _) =>
@@ -232,6 +263,16 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolPenFilter, tool == EditorTool.PenFilter);
         SetToolButton(ToolChatBubble, tool == EditorTool.ChatBubble);
         SetToolButton(ToolBracket, tool == EditorTool.Bracket);
+        SetToolButton(ToolDistance, tool == EditorTool.Distance);
+        SetToolButton(ToolAngle, tool == EditorTool.Angle);
+
+        // 换工具时清掉测角的"半成品"：不然切走再切回来，会把一段陈旧的臂接上新拖拽，
+        // 造出一个用户根本没画过的角。
+        if (tool != EditorTool.Angle)
+        {
+            _angleVertexPx = null;
+            _angleArmPx = null;
+        }
 
         // 马赛克/画笔擦除/画笔滤镜用十字光标更好涂；其它用默认箭头。
         InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser or EditorTool.PenFilter
@@ -311,6 +352,28 @@ public partial class EditorOverlay : Window
     private void OnToolPenFilter(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenFilter);
     private void OnToolChatBubble(object sender, RoutedEventArgs e) => SelectTool(EditorTool.ChatBubble);
     private void OnToolBracket(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bracket);
+    private void OnToolDistance(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Distance);
+    private void OnToolAngle(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Angle);
+
+    // ---------------- 测距单位循环（v0.4.1 Task 9） ----------------
+
+    /// <summary>当前测距单位（供验证读取）。</summary>
+    public DistanceUnit CurrentDistanceUnit => _distanceUnit;
+
+    private void OnCycleDistanceUnit(object sender, RoutedEventArgs e) =>
+        SelectDistanceUnit(Measurement.NextUiDistanceUnit(_distanceUnit));
+
+    /// <summary>夹取到 UI 的 4 种单位并更新按钮提示（越界时退回 px）。</summary>
+    internal void SelectDistanceUnit(DistanceUnit unit)
+    {
+        // 只允许 UI 循环里的 4 种：按钮永远显示当前单位，不显示 m/km/pt/ft。
+        if (!Measurement.UiDistanceUnits.Contains(unit)) unit = Measurement.UiDistanceUnits[0];
+
+        _distanceUnit = unit;
+        var label = Measurement.UnitLabel(unit);
+        BtnUnit.Content = label;
+        BtnUnit.ToolTip = $"测距单位：{label}（点击切换 px / cm / mm / in）";
+    }
 
     // ---------------- 字号调节（v0.4.1 Task 8） ----------------
 
@@ -643,6 +706,65 @@ public partial class EditorOverlay : Window
                 PushIfMeaningful(new BracketAnnotation(
                     RectFrom(startPx, endPx), BracketOrientation.Vertical, _color));
                 break;
+
+            // ---- v0.4.1 测量族（Task 9）----
+            // 测距：一次拖拽 = 一条线段。单位取工具条的当前值，decimals 用默认策略
+            // （px 0 位、其它 2 位），不另做小数位 UI。
+            //
+            // ⚠ 这里**不能**走 PushIfMeaningful：它的判据是 Bounds 宽高 >= 3，
+            // 而测距的 Bounds 是「两端点外扩 20px」（简报指定），最小也有 40×40，
+            // 判据恒成立——单击一下就会留下一个 "0 px" 的标注。
+            // 所以测距改用**线段本身的长度**当判据：太短即视为误触。
+            case EditorTool.Distance:
+            {
+                var d = new DistanceAnnotation(startPx, endPx, _color, _distanceUnit);
+                if (d.LengthPx >= MinMeasureLengthPx)
+                {
+                    _annotations.Push(d);
+                    UpdateUndoButtons();
+                }
+                break;
+            }
+
+            // 测角：**两段拖拽**。第一段记下顶点与第一条臂；第二段落点即第二臂端点。
+            // 两段都没成标注之前，图上只有虚线预览，不进撤销栈。
+            // 三段坐标全部是**原图像素**（与 AngleAnnotation 的构造参数口径一致），
+            // 预览时再各自换算到画布，不要在这里混用两种坐标系。
+            //
+            // 同样不走 PushIfMeaningful（Bounds 外扩 40px 恒过判据），改用臂长：
+            // 两条臂都够长才算量出了一个角，否则丢弃。
+            case EditorTool.Angle:
+                if (_angleVertexPx is null)
+                {
+                    // 第一段：起点是顶点，终点是第一条臂。
+                    _angleVertexPx = new Vec2(startPx.X, startPx.Y);
+                    _angleArmPx = new Vec2(endPx.X, endPx.Y);
+                }
+                else
+                {
+                    // 第二段：顶点沿用第一段，第二条臂 = 本段落点。
+                    var vertex = _angleVertexPx.Value;
+                    var armA = _angleArmPx!.Value;
+
+                    var armALen = Measurement.Distance(vertex, armA);
+                    var armBLen = Measurement.Distance(
+                        vertex, new Vec2(endPx.X, endPx.Y));
+
+                    if (armALen >= MinMeasureLengthPx && armBLen >= MinMeasureLengthPx)
+                    {
+                        _annotations.Push(new AngleAnnotation(
+                            new Point(vertex.X, vertex.Y),
+                            new Point(armA.X, armA.Y),
+                            endPx,
+                            _color));
+                        UpdateUndoButtons();
+                    }
+
+                    // 无论成立与否都清空：第二段拖完这一轮就结束了，不许残留半成品。
+                    _angleVertexPx = null;
+                    _angleArmPx = null;
+                }
+                break;
         }
 
         RedrawInk(null, null);
@@ -894,6 +1016,61 @@ public partial class EditorOverlay : Window
             }
             InkLayer.Children.Add(poly);
         }
+
+        // 测距预览（v0.4.1 Task 9）：**直接复用 DistanceAnnotation 的 Render**，
+        // 于是拖动时看到的线段、端点横线、长度标签与松手后落定的成图完全一致，
+        // 不会出现"松手时突然变形"。代价是每帧一个临时对象，可接受。
+        if (_dragging && tentativeEnd is not null && _tool == EditorTool.Distance)
+        {
+            var from = ToSourcePixel(_dragStart);
+            var to = ToSourcePixel(tentativeEnd.Value);
+            new DistanceAnnotation(from, to, _color, _distanceUnit)
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
+        }
+
+        // 测角预览（v0.4.1 Task 9）：要走两段拖拽，所以有两种形态：
+        //  a) 第一段还在拖（_angleVertexPx 为 null）：实时画「顶点 + 第一条臂」，
+        //     否则用户拖第一段时屏幕上没有任何反馈，以为工具坏了。
+        //  b) 第一段已落定（_angleVertexPx 有值）：把已完成的臂画成虚线（提示"还差一条"），
+        //     第二段拖动时实时算角、实时显示标签（用户能边拖边读数）。
+        if (_tool == EditorTool.Angle)
+        {
+            if (_angleVertexPx is not null && _angleArmPx is not null)
+            {
+                AddDashLine(
+                    ToCanvasPoint(_angleVertexPx.Value.X, _angleVertexPx.Value.Y),
+                    ToCanvasPoint(_angleArmPx.Value.X, _angleArmPx.Value.Y));
+
+                if (_dragging && tentativeEnd is not null)
+                {
+                    var endPx = ToSourcePixel(tentativeEnd.Value);
+                    new AngleAnnotation(
+                        new Point(_angleVertexPx.Value.X, _angleVertexPx.Value.Y),
+                        new Point(_angleArmPx.Value.X, _angleArmPx.Value.Y),
+                        endPx,
+                        _color).Render(InkLayer, imgRect.X, imgRect.Y, scale);
+                }
+            }
+            else if (_dragging && tentativeEnd is not null)
+            {
+                // 第一段：起点是顶点，实时终点是第一条臂。
+                AddDashLine(_dragStart, tentativeEnd.Value);
+            }
+        }
+    }
+
+    /// <summary>加一条虚线（画布坐标）：测角第一段拖拽完成后，第一条臂的"待续"提示。</summary>
+    private void AddDashLine(Point a, Point b)
+    {
+        var line = new Line
+        {
+            X1 = a.X, Y1 = a.Y, X2 = b.X, Y2 = b.Y,
+            Stroke = new SolidColorBrush(_color),
+            StrokeThickness = 1.5,
+            StrokeDashArray = new DoubleCollection { 4, 3 },
+            IsHitTestVisible = false,
+        };
+        InkLayer.Children.Add(line);
     }
 
     // ---------------- 撤销 / 重做 ----------------
