@@ -142,6 +142,17 @@
                                 Click="OnCycleDistanceUnit"/>
                     </StackPanel>
 
+                    <!-- 组 3e：v0.4.1 放大镜族（Task 10）：⊕ 放大镜 / W 水印。
+                         放大镜是「拖出一个镜片」（按下点为圆心、拖到松手处为半径），
+                         水印是「单击即放置」（铺满整图，不需要拖）。
+                         水印文字固定「仅供内部使用」，不弹输入框（简报指定的取舍）。 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolMagnifier" Content="⊕" ToolTip="放大镜（从圆心往外拖出镜片，镜片内是放大后的内容）" Style="{StaticResource ToolButton}"
+                                Click="OnToolMagnifier"/>
+                        <Button x:Name="ToolWatermark" Content="W" ToolTip="水印（单击铺满整图，文字「仅供内部使用」）" Style="{StaticResource ToolButton}"
+                                Click="OnToolWatermark"/>
+                    </StackPanel>
+
                     <!-- 组 4：撤销 / 重做 / OCR -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
                         <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
