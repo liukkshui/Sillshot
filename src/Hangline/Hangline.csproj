@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
@@ -18,6 +18,9 @@
          Application.SetHighDpiMode銆傛湰搴旂敤鏄?WPF锛圵inForms 浠呯敤浜庢墭鐩橀€氱煡鍥炬爣锛夛紝
          PerMonitorV2 蹇呴』鐢辨竻鍗曞０鏄庯紝璇ュ缓璁笉閫傜敤銆?-->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- 长截图的零拷贝抓帧要直接从 DIB Section 的内存读出像素（FrameGrabber 一处），
+         否则只能每帧拷贝一份，失去零拷贝的意义。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <!-- WPF 涓轰富銆乄inForms 鍙敤浜庢墭鐩樺浘鏍囥€傜Щ闄?WinForms 鐨勫叏灞€ using锛圫DK 鍦?         UseWindowsForms=true 鏃朵細鏃犳潯浠朵笅鍙戯級锛屽惁鍒?Application/MessageBox/Point/Color

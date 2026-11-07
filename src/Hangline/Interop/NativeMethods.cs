@@ -93,6 +93,50 @@ internal static class NativeMethods
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
 
+    // ---- 长截图零拷贝抓帧：一次性建 DIB Section，之后每帧只 BitBlt 并直接读内存 ----
+
+    public const uint BI_RGB = 0;
+    public const uint DIB_RGB_COLORS = 0;
+
+    /// <summary>BITMAPINFOHEADER 固定 40 字节（不含紧随其后的 bmiColors）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;      // 负数 = top-down 行序，内存首行就是屏幕首行，可直接写 BGRA32 位图
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    /// <summary>
+    /// 32 位 DIB 不带调色板，bmiColors 只是为了凑齐结构布局；CreateDIBSection 只读头部。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    /// <summary>创建 DIB Section，并把像素内存地址从 ppvBits 交出来（零拷贝读取的入口）。</summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    public static extern IntPtr CreateDIBSection(
+        IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    /// <summary>
+    /// 把当前批处理的 GDI 命令全部执行完。BitBlt 写 DIB 内存后由 CPU 直接读取前必须调，
+    /// 否则可能读到还没落地的旧像素。
+    /// </summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    public static extern bool GdiFlush();
+
     // ---- DPI：冻结帧是物理像素，WPF 几何是 DIP，换算比例只能在显示器上问 ----
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
