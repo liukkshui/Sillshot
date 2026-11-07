@@ -93,50 +93,6 @@ internal static class NativeMethods
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
 
-    // ---- 长截图零拷贝抓帧：一次性建 DIB Section，之后每帧只 BitBlt 并直接读内存 ----
-
-    public const uint BI_RGB = 0;
-    public const uint DIB_RGB_COLORS = 0;
-
-    /// <summary>BITMAPINFOHEADER 固定 40 字节（不含紧随其后的 bmiColors）。</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    public struct BITMAPINFOHEADER
-    {
-        public uint biSize;
-        public int biWidth;
-        public int biHeight;      // 负数 = top-down 行序，内存首行就是屏幕首行，可直接写 BGRA32 位图
-        public ushort biPlanes;
-        public ushort biBitCount;
-        public uint biCompression;
-        public uint biSizeImage;
-        public int biXPelsPerMeter;
-        public int biYPelsPerMeter;
-        public uint biClrUsed;
-        public uint biClrImportant;
-    }
-
-    /// <summary>
-    /// 32 位 DIB 不带调色板，bmiColors 只是为了凑齐结构布局；CreateDIBSection 只读头部。
-    /// </summary>
-    [StructLayout(LayoutKind.Sequential)]
-    public struct BITMAPINFO
-    {
-        public BITMAPINFOHEADER bmiHeader;
-        public uint bmiColors;
-    }
-
-    /// <summary>创建 DIB Section，并把像素内存地址从 ppvBits 交出来（零拷贝读取的入口）。</summary>
-    [DllImport("gdi32.dll", SetLastError = true)]
-    public static extern IntPtr CreateDIBSection(
-        IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
-
-    /// <summary>
-    /// 把当前批处理的 GDI 命令全部执行完。BitBlt 写 DIB 内存后由 CPU 直接读取前必须调，
-    /// 否则可能读到还没落地的旧像素。
-    /// </summary>
-    [DllImport("gdi32.dll", SetLastError = true)]
-    public static extern bool GdiFlush();
-
     // ---- DPI：冻结帧是物理像素，WPF 几何是 DIP，换算比例只能在显示器上问 ----
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
@@ -172,67 +128,4 @@ internal static class NativeMethods
         if (!GetCursorPos(out var pt)) return null;
         return new System.Windows.Point(pt.X, pt.Y);
     }
-
-    // ---- v0.4.0 长截图的滚轮注入 ----
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MOUSEINPUT
-    {
-        public int dx;
-        public int dy;
-        public uint mouseData;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
-
-    /// <summary>
-    /// SendInput 的输入事件。x64 下 Marshal.SizeOf 应为 **40 字节**
-    /// （uint type + 4 字节对齐填充 + 32 字节 MOUSEINPUT）；写死 28 会失败，这是经典坑。
-    /// </summary>
-    [StructLayout(LayoutKind.Sequential)]
-    public struct INPUT
-    {
-        public uint type;
-        public MOUSEINPUT mi;
-    }
-
-    public const uint INPUT_MOUSE = 0;
-    public const uint MOUSEEVENTF_WHEEL = 0x0800;
-    public const int WHEEL_DELTA = 120;
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-
-    // SetCursorPos 带 SetLastError：失败时要能用 Marshal.GetLastWin32Error() 说出原因。
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool SetCursorPos(int x, int y);
-
-    /// <summary>
-    /// 光标显示计数器：**引用计数**，show/hide 必须成对，不平衡会让光标永久隐藏。
-    /// 返回值是新的计数，正常桌面为 0 或正数。
-    /// </summary>
-    [DllImport("user32.dll")]
-    public static extern int ShowCursor(bool bShow);
-
-    // ---- v0.4.0 自动滚动：判断光标下窗口、把它提到前台 ----
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr WindowFromPoint(POINT pt);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    /// <summary>GetAncestor 的 gaFlags：一路沿父链上溯到顶层窗口（不包含桌面窗口）。</summary>
-    public const uint GA_ROOT = 2;
-
-    /// <summary>
-    /// 取 <paramref name="hwnd"/> 的根祖先。WindowFromPoint 常返回子控件（浏览器里的渲染子窗），
-    /// 只有根祖先才是前台窗口判定的比较对象。
-    /// </summary>
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 }

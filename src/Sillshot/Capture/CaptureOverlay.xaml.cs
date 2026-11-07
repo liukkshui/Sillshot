@@ -25,18 +25,10 @@ public partial class CaptureOverlay : Window
 {
     private readonly BitmapSource _frozen;
     private readonly double _scale;
-
-    /// <summary>虚拟屏左上角的屏幕物理像素坐标；<see cref="ShowDialogAndSelect"/> 用它把相对选区换成绝对坐标。</summary>
-    private readonly int _originX;
-    private readonly int _originY;
-
     private bool _dragging;
     private Point _startPx;
     private Int32Rect _selection;
     private BitmapSource? _result;
-
-    /// <summary>本模式只返回选区矩形，不返回裁剪位图（v0.4.0 长截图用）。</summary>
-    private bool _selectionOnly;
 
     /// <param name="frozen">冻结后的物理像素位图（BGRA32，@96 DPI 元数据）。</param>
     /// <param name="originX">虚拟屏左上角的物理像素 X（多屏时可能为负）。</param>
@@ -50,8 +42,6 @@ public partial class CaptureOverlay : Window
         InitializeComponent();
         _frozen = frozen;
         _scale = scale;
-        _originX = originX;
-        _originY = originY;
         Frozen.Source = frozen;
 
         // 物理像素 → DIP。WindowStartupLocation 必须是 Manual，否则会被系统摆到居中/默认位置。
@@ -81,25 +71,6 @@ public partial class CaptureOverlay : Window
         _result = null;
         ShowDialog();
         return _result;
-    }
-
-    /// <summary>
-    /// 只做框选、返回选中的**物理像素矩形**（v0.4.0 长截图需要它来定位抓帧区域）。
-    /// 取消返回 null。裁剪位图本身不用返回——长截图会自己连续抓帧。
-    ///
-    /// 返回的是**屏幕绝对物理像素**：_selection 相对冻结帧原点（= 虚拟屏左上角），
-    /// 这里把构造时拿到的 originX/originY 加回去。直接交相对偏移给 FrameGrabber 会在
-    /// 多屏负坐标下抓错区域。
-    /// </summary>
-    public Int32Rect? ShowDialogAndSelect()
-    {
-        _result = null;
-        _selectionOnly = true;
-        ShowDialog();
-        _selectionOnly = false;
-        if (_result is null) return null;
-        return new Int32Rect(
-            _selection.X + _originX, _selection.Y + _originY, _selection.Width, _selection.Height);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -232,15 +203,6 @@ public partial class CaptureOverlay : Window
         // _selection 已经是裁过边界的物理像素矩形，CroppedBitmap 不会再越界。
         var result = new CroppedBitmap(_frozen, _selection);
         result.Freeze();
-
-        if (_selectionOnly)
-        {
-            // 只留下选区的坐标供调用方读取；_result 置一个非 null 标记表示"用户确认了"。
-            _result = result;
-            Close();
-            return;
-        }
-
         _result = result;
         Log.Debug($"选区 {_selection.X},{_selection.Y} {_selection.Width}x{_selection.Height}px");
         Close();
