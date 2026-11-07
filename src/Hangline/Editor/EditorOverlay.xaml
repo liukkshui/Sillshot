@@ -4,48 +4,111 @@
         Title="编辑截图"
         WindowStyle="None"
         AllowsTransparency="True"
-        Background="#FF1E1E24"
+        Background="#01000000"
         WindowStartupLocation="Manual"
         ResizeMode="NoResize"
         Topmost="True"
         ShowInTaskbar="False"
-        BorderBrush="#33FFFFFF"
-        BorderThickness="1">
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+        Cursor="Arrow"
+        UseLayoutRounding="False"
+        SnapsToDevicePixels="False">
+    <Window.Resources>
+        <Style x:Key="ToolButton" TargetType="Button">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Margin" Value="1,0"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Foreground" Value="#FFE8E8F0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#33FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-        <!-- 预览区：截图 + 标注层叠在一起 -->
-        <Border Grid.Row="0" Background="#FF141419" Padding="8">
-            <Grid x:Name="CanvasHost" ClipToBounds="True">
-                <Image x:Name="Preview" Stretch="Uniform"/>
-                <Canvas x:Name="InkLayer" Background="Transparent"/>
-            </Grid>
-        </Border>
+    <Grid x:Name="Root">
+        <!-- 全屏铺开：图片按屏幕大小等比显示，四周留一点边距 -->
+        <Grid x:Name="CanvasHost" ClipToBounds="True">
+            <Image x:Name="Preview" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Canvas x:Name="InkLayer" Background="Transparent"/>
+        </Grid>
 
-        <!-- 工具条：空白处可拖动整个窗口 -->
-        <Border Grid.Row="1" Background="#FF26262E" Padding="10,8"
-                MouseLeftButtonDown="OnToolbarDrag">
-            <StackPanel Orientation="Horizontal">
-                <Button x:Name="ToolRect" Content="矩形" Padding="10,4" Margin="0,0,4,0" Click="OnToolRect"/>
-                <Button x:Name="ToolArrow" Content="箭头" Padding="10,4" Margin="0,0,4,0" Click="OnToolArrow"/>
-                <Button x:Name="ToolPen" Content="画笔" Padding="10,4" Margin="0,0,4,0" Click="OnToolPen"/>
-                <Button x:Name="ToolMosaic" Content="马赛克" Padding="10,4" Margin="0,0,4,0" Click="OnToolMosaic"/>
-                <Button x:Name="ToolText" Content="文字" Padding="10,4" Margin="0,0,4,0" Click="OnToolText"/>
-                <Separator Margin="0,0,4,0"/>
-                <Button x:Name="BtnUndo" Content="撤销" Padding="10,4" Margin="0,0,4,0" Click="OnUndo"/>
-                <Button x:Name="BtnRedo" Content="重做" Padding="10,4" Margin="0,0,4,0" Click="OnRedo"/>
-                <Button x:Name="BtnOcr" Content="识别文字" Padding="10,4" Margin="0,0,4,0" Click="OnOcr"/>
-                <Separator Margin="0,0,4,0"/>
-                <Button x:Name="BtnCancel" Content="取消" Padding="12,4" Margin="0,0,4,0" Click="OnCancel"/>
-                <Button x:Name="BtnOk" Content="确认" Padding="12,4" Click="OnConfirm"/>
+        <!-- 底部工具条：微信式横排图标 + 右侧 ✓ / ✗ -->
+        <Border x:Name="Toolbar" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                Margin="0,0,0,28" Background="#F21C1C22" CornerRadius="10"
+                Padding="10,8" BorderBrush="#33FFFFFF" BorderThickness="1">
+            <StackPanel>
+                <!-- 工具按钮行 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <Button x:Name="ToolRect" Content="▭" ToolTip="矩形" Style="{StaticResource ToolButton}"
+                            Click="OnToolRect"/>
+                    <Button x:Name="ToolArrow" Content="➤" ToolTip="箭头" Style="{StaticResource ToolButton}"
+                            Click="OnToolArrow"/>
+                    <Button x:Name="ToolPen" Content="✎" ToolTip="画笔" Style="{StaticResource ToolButton}"
+                            Click="OnToolPen"/>
+                    <Button x:Name="ToolMosaic" Content="▦" ToolTip="马赛克（涂抹）" Style="{StaticResource ToolButton}"
+                            Click="OnToolMosaic"/>
+                    <Button x:Name="ToolText" Content="T" ToolTip="文字" Style="{StaticResource ToolButton}"
+                            Click="OnToolText"/>
+                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
+                    <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
+                            Click="OnUndo"/>
+                    <Button x:Name="BtnRedo" Content="↷" ToolTip="重做 (Ctrl+Y)" Style="{StaticResource ToolButton}"
+                            Click="OnRedo"/>
+                    <Button x:Name="BtnOcr" Content="⛁" ToolTip="识别图中文字" Style="{StaticResource ToolButton}"
+                            Click="OnOcr"/>
+                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
+                    <Button x:Name="BtnCancel" Content="✗" ToolTip="取消 (Esc)" Style="{StaticResource ToolButton}"
+                            Click="OnCancel"/>
+                    <Button x:Name="BtnOk" Content="✓" ToolTip="完成 (Enter)" Style="{StaticResource ToolButton}"
+                            Click="OnConfirm"/>
+                </StackPanel>
+
+                <!-- 颜色行：选中哪个，新画的标注就用哪个颜色 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
+                    <Border x:Name="ColorRed" Width="20" Height="20" CornerRadius="10" Background="#FFED4B4B"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorRed"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorOrange" Width="20" Height="20" CornerRadius="10" Background="#FFF5A623"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorOrange"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorYellow" Width="20" Height="20" CornerRadius="10" Background="#FFF7D046"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorYellow"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorGreen" Width="20" Height="20" CornerRadius="10" Background="#FF45C46A"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorGreen"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorBlue" Width="20" Height="20" CornerRadius="10" Background="#FF3E9BF0"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorBlue"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorWhite" Width="20" Height="20" CornerRadius="10" Background="#FFF0F0F0"
+                            Margin="0,0,8,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorWhite"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                    <Border x:Name="ColorBlack" Width="20" Height="20" CornerRadius="10" Background="#FF1A1A1A"
+                            Margin="0,0,0,0" Cursor="Hand" MouseLeftButtonDown="OnPickColorBlack"
+                            BorderBrush="#66FFFFFF" BorderThickness="1"/>
+                </StackPanel>
             </StackPanel>
         </Border>
 
-        <TextBlock x:Name="Status" Grid.Row="1" Foreground="#FF9A9AA8" FontSize="11"
-                   HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                   Margin="0,0,14,6" IsHitTestVisible="False"/>
+        <TextBlock x:Name="Status" Foreground="#FFB0B0BC" FontSize="12"
+                   HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                   Margin="0,0,0,8" IsHitTestVisible="False"/>
     </Grid>
 </Window>

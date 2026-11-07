@@ -7,8 +7,9 @@ using System.Windows.Shapes;
 using Hangline.Core;
 
 /// <summary>
-/// 一条标注指令（v0.3.2）。坐标一律是**原图像素坐标**，渲染时按缩放换算到画布。
-///
+/// 一条标注指令（v0.3.2 微信风格）。坐标一律是**原图像素坐标**，
+/// 渲染时按图片在画布上的显示矩形与缩放换算。
+ ///
 /// 之所以用指令对象而不是直接画到图上：撤销/重做只要移动指令栈，
 /// 确认时再统一烘焙，逻辑最简单且可逆。
 /// </summary>
@@ -17,14 +18,13 @@ public abstract class Annotation
     /// <summary>该标注覆盖的像素矩形（判断"太小的误点"、以及烘焙范围用）。</summary>
     public abstract Rect Bounds { get; }
 
-    /// <summary>画到画布上（scaleX/scaleY 把原图像素换算成画布 DIP）。</summary>
-    public abstract void Render(Canvas layer, double scaleX, double scaleY);
+    /// <summary>画到画布上（原点 + 缩放把原图坐标换算到画布坐标）。</summary>
+    public abstract void Render(Canvas layer, double originX, double originY, double scale);
 
     /// <summary>烘焙时画到 DrawingContext（坐标为原图像素）。</summary>
     public abstract void Draw(DrawingContext dc);
 
-    protected static readonly Brush StrokeBrush = Brushes.Red;
-    protected const double StrokeWidth = 3;
+    protected static Brush BrushOf(Color c) => new SolidColorBrush(c);
 }
 
 /// <summary>圆角矩形描边。</summary>
@@ -32,35 +32,38 @@ public sealed class RectAnnotation : Annotation
 {
     private readonly Rect _rect;
     private readonly double _radius;
+    private readonly Color _color;
 
-    public RectAnnotation(Rect rect, double radius = 8)
+    public RectAnnotation(Rect rect, Color color, double radius = 8)
     {
         _rect = rect;
+        _color = color;
         _radius = Math.Max(0, radius);
     }
 
     public override Rect Bounds => _rect;
 
-    public override void Render(Canvas layer, double sx, double sy)
+    public override void Render(Canvas layer, double ox, double oy, double s)
     {
         var r = new Rectangle
         {
-            Width = _rect.Width * sx,
-            Height = _rect.Height * sy,
-            Stroke = StrokeBrush,
-            StrokeThickness = StrokeWidth,
-            RadiusX = _radius * sx,
-            RadiusY = _radius * sy,
+            Width = _rect.Width * s,
+            Height = _rect.Height * s,
+            Stroke = BrushOf(_color),
+            StrokeThickness = Math.Max(1.5, 3 * s),
+            RadiusX = _radius * s,
+            RadiusY = _radius * s,
+            IsHitTestVisible = false,
         };
-        Canvas.SetLeft(r, _rect.X * sx);
-        Canvas.SetTop(r, _rect.Y * sy);
+        Canvas.SetLeft(r, ox + _rect.X * s);
+        Canvas.SetTop(r, oy + _rect.Y * s);
         layer.Children.Add(r);
     }
 
     public override void Draw(DrawingContext dc)
     {
         dc.DrawRoundedRectangle(null,
-            new Pen(StrokeBrush, StrokeWidth), _rect, _radius, _radius);
+            new Pen(BrushOf(_color), 3), _rect, _radius, _radius);
     }
 }
 
@@ -69,11 +72,13 @@ public sealed class ArrowAnnotation : Annotation
 {
     private readonly Point _from;
     private readonly Point _to;
+    private readonly Color _color;
 
-    public ArrowAnnotation(Point from, Point to)
+    public ArrowAnnotation(Point from, Point to, Color color)
     {
         _from = from;
         _to = to;
+        _color = color;
     }
 
     public override Rect Bounds
@@ -87,23 +92,22 @@ public sealed class ArrowAnnotation : Annotation
         }
     }
 
-    public override void Render(Canvas layer, double sx, double sy)
+    public override void Render(Canvas layer, double ox, double oy, double s)
     {
         var head = ArrowGeometry.Head(_from.X, _from.Y, _to.X, _to.Y,
             headLength: 16, headAngleDeg: 28);
 
         var line = new Line
         {
-            X1 = _from.X * sx, Y1 = _from.Y * sy,
-            X2 = _to.X * sx, Y2 = _to.Y * sy,
-            Stroke = StrokeBrush, StrokeThickness = StrokeWidth,
+            X1 = ox + _from.X * s, Y1 = oy + _from.Y * s,
+            X2 = ox + _to.X * s, Y2 = oy + _to.Y * s,
+            Stroke = BrushOf(_color),
+            StrokeThickness = Math.Max(1.5, 3 * s),
+            IsHitTestVisible = false,
         };
         layer.Children.Add(line);
 
-        var poly = new Polygon
-        {
-            Fill = StrokeBrush,
-        };
+        var poly = new Polygon { Fill = BrushOf(_color), IsHitTestVisible = false };
         foreach (var (px, py) in new[]
                  {
                      (head.TipX, head.TipY),
@@ -111,14 +115,14 @@ public sealed class ArrowAnnotation : Annotation
                      (head.Base2X, head.Base2Y),
                  })
         {
-            poly.Points.Add(new Point(px * sx, py * sy));
+            poly.Points.Add(new Point(ox + px * s, oy + py * s));
         }
         layer.Children.Add(poly);
     }
 
     public override void Draw(DrawingContext dc)
     {
-        dc.DrawLine(new Pen(StrokeBrush, StrokeWidth), _from, _to);
+        dc.DrawLine(new Pen(BrushOf(_color), 3), _from, _to);
 
         var head = ArrowGeometry.Head(_from.X, _from.Y, _to.X, _to.Y,
             headLength: 16, headAngleDeg: 28);
@@ -130,7 +134,7 @@ public sealed class ArrowAnnotation : Annotation
             ctx.LineTo(new Point(head.Base2X, head.Base2Y), true, false);
         }
         geo.Freeze();
-        dc.DrawGeometry(StrokeBrush, null, geo);
+        dc.DrawGeometry(BrushOf(_color), null, geo);
     }
 }
 
@@ -138,10 +142,12 @@ public sealed class ArrowAnnotation : Annotation
 public sealed class StrokeAnnotation : Annotation
 {
     private readonly IReadOnlyList<Vec2> _points;
+    private readonly Color _color;
 
-    public StrokeAnnotation(IReadOnlyList<Vec2> points)
+    public StrokeAnnotation(IReadOnlyList<Vec2> points, Color color)
     {
         _points = StrokePoints.Simplify(points, 4.0);
+        _color = color;
     }
 
     public override Rect Bounds
@@ -157,15 +163,16 @@ public sealed class StrokeAnnotation : Annotation
         }
     }
 
-    public override void Render(Canvas layer, double sx, double sy)
+    public override void Render(Canvas layer, double ox, double oy, double s)
     {
         var poly = new Polyline
         {
-            Stroke = StrokeBrush,
-            StrokeThickness = StrokeWidth,
+            Stroke = BrushOf(_color),
+            StrokeThickness = Math.Max(1.5, 3 * s),
             StrokeLineJoin = PenLineJoin.Round,
+            IsHitTestVisible = false,
         };
-        foreach (var p in _points) poly.Points.Add(new Point(p.X * sx, p.Y * sy));
+        foreach (var p in _points) poly.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
         layer.Children.Add(poly);
     }
 
@@ -182,50 +189,63 @@ public sealed class StrokeAnnotation : Annotation
             }
         }
         geo.Freeze();
-        dc.DrawGeometry(null, new Pen(StrokeBrush, StrokeWidth), geo);
+        dc.DrawGeometry(null, new Pen(BrushOf(_color), 3), geo);
     }
 }
 
-/// <summary>马赛克：把区域内的像素块化。烘焙时真的做像素化，不是盖一层灰。</summary>
+/// <summary>
+/// 涂抹式马赛克（微信风格）：记录涂抹轨迹 + 笔刷半径，
+/// 烘焙时按轨迹把覆盖到的块真的像素化。
+/// </summary>
 public sealed class MosaicAnnotation : Annotation
 {
-    private readonly Rect _rect;
+    private readonly IReadOnlyList<Vec2> _path;
+    private readonly double _radius;
     private readonly int _blockSize;
 
-    public MosaicAnnotation(Rect rect, int blockSize = 9)
+    public MosaicAnnotation(IReadOnlyList<Vec2> path, double radius, int blockSize = 9)
     {
-        _rect = rect;
+        _path = path;
+        _radius = Math.Max(2, radius);
         _blockSize = Math.Max(2, blockSize);
     }
 
-    public override Rect Bounds => _rect;
-
-    /// <summary>画布上的预览只给个半透明灰块（真正像素化在烘焙时做）。</summary>
-    public override void Render(Canvas layer, double sx, double sy)
+    public override Rect Bounds
     {
-        var r = new Rectangle
+        get
         {
-            Width = _rect.Width * sx,
-            Height = _rect.Height * sy,
-            Fill = new SolidColorBrush(Color.FromArgb(0x55, 0x90, 0x90, 0x90)),
-            Stroke = Brushes.Gray,
-            StrokeThickness = 1,
-        };
-        Canvas.SetLeft(r, _rect.X * sx);
-        Canvas.SetTop(r, _rect.Y * sy);
-        layer.Children.Add(r);
+            var b = MosaicBrush.ComputeTiles(_path, _radius, _blockSize).Bounds;
+            return new Rect(b.X, b.Y, Math.Max(1, b.Width), Math.Max(1, b.Height));
+        }
     }
 
-    /// <summary>
-    /// 烘焙阶段的重活由 <see cref="AnnotationRenderer"/> 统一处理（它需要原图像素），
-    /// 这里不直接画任何东西。
-    /// </summary>
+    /// <summary>预览：把覆盖到的块盖成半透明灰，让用户看到涂到哪了。</summary>
+    public override void Render(Canvas layer, double ox, double oy, double s)
+    {
+        var brush = MosaicBrush.ComputeTiles(_path, _radius, _blockSize);
+        foreach (var t in brush.Tiles)
+        {
+            var r = new Rectangle
+            {
+                Width = t.Width * s,
+                Height = t.Height * s,
+                Fill = new SolidColorBrush(Color.FromArgb(0x99, 0x88, 0x88, 0x88)),
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(r, ox + t.X * s);
+            Canvas.SetTop(r, oy + t.Y * s);
+            layer.Children.Add(r);
+        }
+    }
+
+    /// <summary>像素化在烘焙阶段由 AnnotationRenderer 统一处理（它需要原图）。</summary>
     public override void Draw(DrawingContext dc)
     {
-        // 像素化需要读到原图，不在这个纯绘制接口里做。
+        // 空实现：见 AnnotationRenderer.PixelateBrush。
     }
 
-    public Rect Area => _rect;
+    public IReadOnlyList<Vec2> Path => _path;
+    public double Radius => _radius;
     public int BlockSize => _blockSize;
 }
 
@@ -236,28 +256,32 @@ public sealed class TextAnnotation : Annotation
     private readonly double _x;
     private readonly double _y;
     private readonly double _fontSize;
+    private readonly Color _color;
 
-    public TextAnnotation(string text, double x, double y, double fontSize = 20)
+    public TextAnnotation(string text, double x, double y, double fontSize = 20, Color? color = null)
     {
         _text = text;
         _x = x;
         _y = y;
         _fontSize = fontSize;
+        _color = color ?? Color.FromRgb(0xED, 0x4B, 0x4B);
     }
 
-    public override Rect Bounds => new(_x, _y, Math.Max(1, _text.Length * _fontSize * 0.6), _fontSize * 1.4);
+    public override Rect Bounds =>
+        new(_x, _y, Math.Max(1, _text.Length * _fontSize * 0.6), _fontSize * 1.4);
 
-    public override void Render(Canvas layer, double sx, double sy)
+    public override void Render(Canvas layer, double ox, double oy, double s)
     {
         var tb = new TextBlock
         {
             Text = _text,
-            Foreground = StrokeBrush,
-            FontSize = _fontSize * sy,
+            Foreground = BrushOf(_color),
+            FontSize = Math.Max(8, _fontSize * s),
             FontWeight = FontWeights.Bold,
+            IsHitTestVisible = false,
         };
-        Canvas.SetLeft(tb, _x * sx);
-        Canvas.SetTop(tb, _y * sy);
+        Canvas.SetLeft(tb, ox + _x * s);
+        Canvas.SetTop(tb, oy + _y * s);
         layer.Children.Add(tb);
     }
 
@@ -269,7 +293,7 @@ public sealed class TextAnnotation : Annotation
             FlowDirection.LeftToRight,
             new Typeface("Microsoft YaHei"),
             _fontSize,
-            StrokeBrush,
+            BrushOf(_color),
             1.0);
         dc.DrawText(ft, new Point(_x, _y));
     }

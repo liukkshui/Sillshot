@@ -26,7 +26,12 @@ public static class AnnotationRenderer
         // 1) 马赛克先改像素（必须在画标注之前，否则线会被块化）。
         foreach (var a in annotations.OfType<MosaicAnnotation>())
         {
-            Pixelate(pixels, w, h, a.Area, a.BlockSize);
+            // 微信风格的涂抹式马赛克：按轨迹覆盖的块逐个像素化。
+            var brush = MosaicBrush.ComputeTiles(a.Path, a.Radius, a.BlockSize);
+            foreach (var t in brush.Tiles)
+            {
+                PixelateRect(pixels, w, h, t, a.BlockSize);
+            }
         }
 
         // 2) 改完像素后重新组一张位图，再在上面画矢量标注。
@@ -77,42 +82,52 @@ public static class AnnotationRenderer
         if (x1 <= x0 || y1 <= y0) return;
 
         var tiles = MosaicTiles.Compute(x0, y0, x1 - x0, y1 - y0, blockSize);
-
         foreach (var t in tiles.Tiles)
         {
-            long sumB = 0, sumG = 0, sumR = 0, sumA = 0;
-            var count = 0;
+            PixelateRect(pixels, imgW, imgH, t, blockSize);
+        }
+    }
 
-            for (var y = t.Y; y < t.Y + t.Height; y++)
+    /// <summary>把一个块内的像素取平均色再填平（涂抹式马赛克逐块调用它）。</summary>
+    private static void PixelateRect(byte[] pixels, int imgW, int imgH, MosaicTile tile, int blockSize)
+    {
+        var x0 = Math.Max(0, tile.X);
+        var y0 = Math.Max(0, tile.Y);
+        var x1 = Math.Min(imgW, tile.X + tile.Width);
+        var y1 = Math.Min(imgH, tile.Y + tile.Height);
+        if (x1 <= x0 || y1 <= y0) return;
+
+        long sumB = 0, sumG = 0, sumR = 0, sumA = 0;
+        var count = 0;
+
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
             {
-                for (var x = t.X; x < t.X + t.Width; x++)
-                {
-                    var i = (y * imgW + x) * 4;
-                    sumB += pixels[i];
-                    sumG += pixels[i + 1];
-                    sumR += pixels[i + 2];
-                    sumA += pixels[i + 3];
-                    count++;
-                }
+                var i = (y * imgW + x) * 4;
+                sumB += pixels[i];
+                sumG += pixels[i + 1];
+                sumR += pixels[i + 2];
+                sumA += pixels[i + 3];
+                count++;
             }
+        }
 
-            if (count == 0) continue;
-            var b = (byte)(sumB / count);
-            var g = (byte)(sumG / count);
-            var r = (byte)(sumR / count);
-            var a = (byte)(sumA / count);
+        if (count == 0) return;
+        var b = (byte)(sumB / count);
+        var g = (byte)(sumG / count);
+        var r = (byte)(sumR / count);
+        var a = (byte)(sumA / count);
 
-            // 回填整块
-            for (var y = t.Y; y < t.Y + t.Height; y++)
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
             {
-                for (var x = t.X; x < t.X + t.Width; x++)
-                {
-                    var i = (y * imgW + x) * 4;
-                    pixels[i] = b;
-                    pixels[i + 1] = g;
-                    pixels[i + 2] = r;
-                    pixels[i + 3] = a;
-                }
+                var i = (y * imgW + x) * 4;
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+                pixels[i + 3] = a;
             }
         }
     }
