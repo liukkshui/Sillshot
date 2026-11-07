@@ -23,6 +23,12 @@ namespace Hangline.Capture;
 /// </summary>
 public partial class CaptureOverlay : Window
 {
+    /// <summary>嗅探探测的节流间隔（毫秒）。Probe 是 UIA 调用，很贵，不能每个 MouseMove 都跑。</summary>
+    private const int ProbeIntervalMs = 50;
+
+    /// <summary>判定「单击」的位移阈值（物理像素）：小于它才算单击，否则算拖框。</summary>
+    private const int ClickSlopPx = 4;
+
     private readonly BitmapSource _frozen;
     private readonly double _scale;
     private readonly int _originX;
@@ -30,6 +36,21 @@ public partial class CaptureOverlay : Window
     private bool _dragging;
     private Point _startPx;
     private Int32Rect _selection;
+
+    /// <summary>按下时的位置（物理像素），用于在抬起时区分「单击」与「拖框」。</summary>
+    private Point _downPx;
+
+    /// <summary>嗅探到的区域（物理像素，相对冻结帧左上角）。null = 当前没命中。</summary>
+    private Int32Rect? _sniffed;
+
+    /// <summary>
+    /// 按下左键**瞬间**的嗅探框（按下会清掉高亮，但单击采纳要用按下前看到的那个）。
+    /// 只为「按下→抬起位移小于 ClickSlopPx」这条单击路径服务。
+    /// </summary>
+    private Int32Rect? _downSniffed;
+
+    /// <summary>上次探测的时间戳（毫秒），用于 50ms 节流。</summary>
+    private long _lastProbeTick;
 
     /// <summary>本模式只返回选区矩形（物理像素，绝对屏幕坐标），不返回裁剪位图。</summary>
     private bool _selectionOnly;
@@ -131,6 +152,14 @@ public partial class CaptureOverlay : Window
         if (_dragging) return;
         _dragging = true;
         _startPx = ToPx(e.GetPosition(Root));
+        // 记下按下点：抬起时靠它判断「单击」还是「拖框」。不能用选区尺寸判断——
+        // 用户可能点在嗅探框里只挪了 2px，那时选区几乎为零，会把单击误判成空拖。
+        _downPx = _startPx;
+        // 记下按下前看到的嗅探框：紧接着的 SetSniffed(null) 会把 _sniffed 清掉，
+        // 而单击采纳要用的正是用户按下时看到的那个框。
+        _downSniffed = _sniffed;
+        // 进入拖动前清掉嗅探高亮，否则拖框时黄框还挂着。
+        SetSniffed(null);
         // 新的一次拖选从空白开始，不沿用上一次留下的框（包括空拖之后残留的）。
         ResetSelection();
         CaptureMouse();
@@ -142,7 +171,15 @@ public partial class CaptureOverlay : Window
         base.OnMouseMove(e);
         // 左键还必须真的按着：鼠标捕获可能已经丢了（Alt+Tab、别的窗口 SetCapture、UAC 弹窗），
         // 只信 _dragging 的话选区会跟着不按键的光标跑，下一次零星的松开还会提交出一个假矩形。
-        if (!_dragging || e.LeftButton != MouseButtonState.Pressed) return;
+        if (!_dragging || e.LeftButton != MouseButtonState.Pressed)
+        {
+            // 不在拖动中才探测：拖动时探测会跟着鼠标乱闪，而且拖框要的精度比嗅探高。
+            // 走这个分支却还挂着 _dragging，说明左键已经松了（鼠标捕获丢了），
+            // 这次拖作废——顺手清掉按下时记下的嗅探框，免得之后零星的松开把它当成单击采纳。
+            if (_dragging) _downSniffed = null;
+            ProbeUnderCursor(e.GetPosition(Root));
+            return;
+        }
         UpdateSelection(e.GetPosition(Root));
     }
 
@@ -160,16 +197,36 @@ public partial class CaptureOverlay : Window
         base.OnMouseLeftButtonUp(e);
         if (!_dragging) return;
         _dragging = false;
+        var adopt = IsClick(e.GetPosition(Root)) ? _downSniffed : null;
+        _downSniffed = null;
         // 收尾也要更新：消息队列可能把最后一次 move 合并掉，只按 up 的位置重新算一遍。
         UpdateSelection(e.GetPosition(Root));
         if (IsMouseCaptured) ReleaseMouseCapture();
         if (!SelectionMath.IsUsable(_selection))
         {
-            // 空拖/误点：只有 Esc 和右键能取消整个截图，这里留在覆盖层里等下一次拖。
+            // 空拖：如果刚才是「单击」（位移小于 ClickSlopPx）且按下时有嗅探框，就采纳它，
+            // 一次点击直接截图，不必再拖边框；Shift 锁正方形对他不适用（嗅探区域是控件边界）。
+            if (adopt is not null)
+            {
+                _selection = adopt.Value;
+                Commit();
+                return;
+            }
+
+            // 真的是空拖/误点：只有 Esc 和右键能取消整个截图，这里留在覆盖层里等下一次拖。
             ResetSelection();
             return;
         }
         Commit();
+    }
+
+    /// <summary>抬起点距按下点是否小于 <see cref="ClickSlopPx"/>（物理像素），即「单击」而非拖框。</summary>
+    private bool IsClick(Point dip)
+    {
+        var px = ToPx(dip);
+        var dx = px.X - _downPx.X;
+        var dy = px.Y - _downPx.Y;
+        return dx * dx + dy * dy < ClickSlopPx * ClickSlopPx;
     }
 
     /// <summary>右键取消（brief Step 7）。</summary>
@@ -192,11 +249,133 @@ public partial class CaptureOverlay : Window
     /// <summary>DIP → 物理像素。鼠标位置从这个边界进入像素世界。</summary>
     private Point ToPx(Point dip) => new(dip.X * _scale, dip.Y * _scale);
 
+    /// <summary>物理像素 → DIP。画布上的元素与几何都活在 DIP 里。</summary>
+    private Rect ToDip(Int32Rect px) => new(
+        px.X / _scale, px.Y / _scale, px.Width / _scale, px.Height / _scale);
+
+    /// <summary>
+    /// 重画暗幕：优先给手拖选区挖洞，其次给嗅探框挖洞，都没有就整屏压暗。
+    ///
+    /// 为什么要给嗅探框也挖洞：有了洞，框内那块的冻结帧保持原样亮着，用户才能看清
+    /// 「要截的这块内容长什么样」再决定点不点。只靠 Canvas 里元素的前后顺序做不到这件事
+    /// —— 暗幕盖不盖由 <c>Dim.Data</c> 的几何决定，与谁先谁后无关。
+    ///
+    /// 拖动中 <c>_sniffed</c> 恒为 null（按下即清空、拖动中不探测），所以拖框路径与 v0.4.0 完全一致。
+    /// </summary>
+    private void RenderDim()
+    {
+        var outer = new RectangleGeometry(
+            new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale));
+
+        var hole = SelectionMath.IsUsable(_selection) ? _selection : _sniffed;
+        Dim.Data = hole is null ? outer : outer.WithHole(ToDip(hole.Value));
+    }
+
+    /// <summary>
+    /// 光标处的控件探测（节流 50ms）。命中则把相对覆盖层的物理像素矩形存进 _sniffed。
+    ///
+    /// 坐标链路：鼠标给的是**相对窗口的 DIP**，<c>ToPx</c> 换成相对冻结帧的物理像素，
+    /// 再加上 <c>_originX/_originY</c> 才是 <see cref="WindowSniffer.Probe"/> 要的
+    /// **屏幕绝对物理像素**。这里没有第三条换算路径——只是复用既有的 <c>ToPx</c> 与原点。
+    /// </summary>
+    private void ProbeUnderCursor(Point dip)
+    {
+        // 长截图选区模式（ShowDialogAndSelect）的语义是「用户自己框」，自动嗅探会误导用户
+        // 去采纳一块他没确认的区域，所以这种模式下直接跳过探测。
+        if (_selectionOnly) return;
+
+        // 节流必须在 Probe 之前：UIA 调用很贵，不能每来一个 MouseMove 都跑。
+        var now = Environment.TickCount64;
+        if (now - _lastProbeTick < ProbeIntervalMs) return;
+        _lastProbeTick = now;
+
+        var px = ToPx(dip);
+        var screenX = (int)Math.Round(px.X + _originX);
+        var screenY = (int)Math.Round(px.Y + _originY);
+
+        var hit = WindowSniffer.Probe(screenX, screenY, Environment.ProcessId);
+        if (hit is null)
+        {
+            SetSniffed(null);
+            return;
+        }
+
+        // 屏幕绝对坐标 → 相对冻结帧。再夹进冻结帧范围：控件可能跨出冻结帧（比屏幕大、
+        // 或者在另一块屏上），不夹的话 CroppedBitmap 会越界。
+        var rel = new Int32Rect(
+            hit.Value.X - _originX,
+            hit.Value.Y - _originY,
+            hit.Value.Width,
+            hit.Value.Height);
+        rel = SelectionMath.Clamp(rel, _frozen.PixelWidth, _frozen.PixelHeight);
+        if (!SelectionMath.IsUsable(rel))
+        {
+            // 被夹成 0 宽/0 高（完全在冻结帧外），当没命中。
+            SetSniffed(null);
+            return;
+        }
+
+        SetSniffed(rel, SniffLabelOf(hit.Value));
+    }
+
+    /// <summary>嗅探标签里的名字：控件 Name 优先；没有名字就退回控件类型名（去掉 <c>ControlType.</c> 前缀）。</summary>
+    private static string SniffLabelOf(SniffedRegion hit)
+    {
+        if (!string.IsNullOrWhiteSpace(hit.Label)) return hit.Label.Trim();
+
+        var type = hit.ControlTypeName;
+        const string prefix = "ControlType.";
+        if (type.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) type = type[prefix.Length..];
+        return type;
+    }
+
+    /// <summary>
+    /// 采纳（或清空）嗅探高亮：存值 → 显示/隐藏 <c>SniffBox</c> 与 <c>SniffTag</c> →
+    /// 按 <c>_scale</c> 换算成 DIP 摆放。这是 px→DIP 的既有边界，不引入新的换算路径。
+    /// 单击采纳与 Enter 提交都读 <c>_sniffed</c>，所以这里是嗅探状态的唯一出口。
+    /// </summary>
+    /// <param name="region">相对冻结帧的物理像素矩形；null = 清空。</param>
+    /// <param name="label">标签里的名字，空串时只写尺寸。</param>
+    private void SetSniffed(Int32Rect? region, string label = "")
+    {
+        _sniffed = region;
+
+        if (region is null)
+        {
+            SniffBox.Visibility = Visibility.Collapsed;
+            SniffTag.Visibility = Visibility.Collapsed;
+            // 没嗅探框了，暗幕相应恢复成「要么挖手拖选区、要么整屏压暗」。
+            RenderDim();
+            return;
+        }
+
+        var px = region.Value;
+        var dip = ToDip(px);
+
+        SniffBox.Visibility = Visibility.Visible;
+        SniffBox.Width = dip.Width;
+        SniffBox.Height = dip.Height;
+        Canvas.SetLeft(SniffBox, dip.X);
+        Canvas.SetTop(SniffBox, dip.Y);
+
+        // 沿用既有「宽 × 高」格式（与 SizeTag 一致），名字后面接一个空格。
+        var size = $"{px.Width} × {px.Height}";
+        SniffText.Text = label.Length == 0 ? size : $"{label} {size}";
+        SniffTag.Visibility = Visibility.Visible;
+        Canvas.SetLeft(SniffTag, Math.Max(0, dip.X));
+        // 标签默认放框上方（与 SizeTag 相同的 26px 偏移）；框贴着屏幕顶时翻进框内顶部，
+        // 免得标签跑出屏幕看不见。
+        var tagTop = dip.Y - 26;
+        Canvas.SetTop(SniffTag, tagTop < 0 ? Math.Max(0, dip.Y + 2) : tagTop);
+
+        // 暗幕给嗅探框挖洞：框内保持原样亮着，才能判断要不要截这块。
+        RenderDim();
+    }
+
     private void RenderSelection()
     {
         // 物理像素 → DIP。画布上的所有元素都活在 DIP 里。
-        var sel = new Rect(_selection.X / _scale, _selection.Y / _scale,
-            _selection.Width / _scale, _selection.Height / _scale);
+        var sel = ToDip(_selection);
 
         Sel.Visibility = Visibility.Visible;
         Sel.Width = sel.Width;
@@ -205,9 +384,7 @@ public partial class CaptureOverlay : Window
         Canvas.SetTop(Sel, sel.Y);
 
         // 暗幕用 EvenOdd 在整屏矩形里挖掉选区：洞里的冻结帧保持原样，洞外压暗。
-        Dim.Data = new RectangleGeometry(
-                new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale))
-            .WithHole(sel);
+        RenderDim();
 
         SizeText.Text = $"{_selection.Width} × {_selection.Height}";
         SizeTag.Visibility = Visibility.Visible;
@@ -221,8 +398,8 @@ public partial class CaptureOverlay : Window
         _selection = default;
         Sel.Visibility = Visibility.Collapsed;
         SizeTag.Visibility = Visibility.Collapsed;
-        Dim.Data = new RectangleGeometry(
-            new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale));
+        // 只清选区：_sniffed 不动（Alt+Tab 回来后用户还想用那个黄框）。
+        RenderDim();
     }
 
     private void Commit()
@@ -255,10 +432,21 @@ public partial class CaptureOverlay : Window
             e.Handled = true;
             Cancel();
         }
-        else if (e.Key == Key.Enter && SelectionMath.IsUsable(_selection))
+        else if (e.Key == Key.Enter)
         {
-            e.Handled = true;
-            Commit();
+            // 有手拖的选区优先（用户明确框过的比悬停命中的更可信）；
+            // 没有就采纳嗅探框，这样「悬停 → 直接 Enter」也能截，不用先点一下。
+            if (SelectionMath.IsUsable(_selection))
+            {
+                e.Handled = true;
+                Commit();
+            }
+            else if (_sniffed is not null)
+            {
+                e.Handled = true;
+                _selection = _sniffed.Value;
+                Commit();
+            }
         }
     }
 }
