@@ -54,49 +54,67 @@
                 Margin="0,0,0,28" Background="#F21C1C22" CornerRadius="10"
                 Padding="10,8" BorderBrush="#33FFFFFF" BorderThickness="1">
             <StackPanel>
-                <!-- 工具按钮行 -->
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <Button x:Name="ToolRect" Content="▭" ToolTip="矩形" Style="{StaticResource ToolButton}"
-                            Click="OnToolRect"/>
-                    <Button x:Name="ToolArrow" Content="➤" ToolTip="箭头" Style="{StaticResource ToolButton}"
-                            Click="OnToolArrow"/>
-                    <Button x:Name="ToolPen" Content="✎" ToolTip="画笔" Style="{StaticResource ToolButton}"
-                            Click="OnToolPen"/>
-                    <Button x:Name="ToolMosaic" Content="▦" ToolTip="马赛克（涂抹）" Style="{StaticResource ToolButton}"
-                            Click="OnToolMosaic"/>
-                    <Button x:Name="ToolText" Content="T" ToolTip="文字" Style="{StaticResource ToolButton}"
-                            Click="OnToolText"/>
-                    <Button x:Name="ToolSerial" Content="①" ToolTip="序号（单击放置）" Style="{StaticResource ToolButton}"
-                            Click="OnToolSerial"/>
-                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
-                    <!-- v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
-                    <Button x:Name="ToolShape" Content="▢" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
-                            Click="OnToolShape"/>
-                    <Button x:Name="ToolEllipse" Content="◯" ToolTip="椭圆" Style="{StaticResource ToolButton}"
-                            Click="OnToolEllipse"/>
-                    <Button x:Name="ToolDiamond" Content="◇" ToolTip="菱形" Style="{StaticResource ToolButton}"
-                            Click="OnToolDiamond"/>
-                    <Button x:Name="ToolBubble" Content="☁" ToolTip="思考气泡" Style="{StaticResource ToolButton}"
-                            Click="OnToolBubble"/>
-                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
-                    <!-- v0.4.1 高亮族（Task 5）：在选区外压暗、选区保持明亮 -->
-                    <Button x:Name="ToolHighlight" Content="▣" ToolTip="矩形高亮（四周压暗）" Style="{StaticResource ToolButton}"
-                            Click="OnToolHighlight"/>
-                    <Button x:Name="ToolSpotlight" Content="◎" ToolTip="聚光灯（椭圆压暗）" Style="{StaticResource ToolButton}"
-                            Click="OnToolSpotlight"/>
-                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
-                    <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
-                            Click="OnUndo"/>
-                    <Button x:Name="BtnRedo" Content="↷" ToolTip="重做 (Ctrl+Y)" Style="{StaticResource ToolButton}"
-                            Click="OnRedo"/>
-                    <Button x:Name="BtnOcr" Content="⛁" ToolTip="识别图中文字" Style="{StaticResource ToolButton}"
-                            Click="OnOcr"/>
-                    <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
-                    <Button x:Name="BtnCancel" Content="✗" ToolTip="取消 (Esc)" Style="{StaticResource ToolButton}"
-                            Click="OnCancel"/>
-                    <Button x:Name="BtnOk" Content="✓" ToolTip="完成 (Enter)" Style="{StaticResource ToolButton}"
-                            Click="OnConfirm"/>
-                </StackPanel>
+                <!-- 工具按钮行（v0.4.1 Task 4/5）：WrapPanel 在宽度不够时自动折行。
+                     每个工具**组**是一个原子 StackPanel —— 这样折行时整组一起走，
+                     不会把某个按钮或分隔条孤立地甩到下一行开头。
+                     原来按钮之间的竖线分隔条改成**组间距**：竖线是固定宽度的子元素，
+                     WrapPanel 无法保证它不落在行首，而组间距在任意折行下都成立。
+                     MaxWidth 由代码按 WorkArea 宽度赋值（不写死像素，换显示器就错）。 -->
+                <WrapPanel x:Name="ToolRow" Orientation="Horizontal" HorizontalAlignment="Center">
+                    <!-- 组 1：基础标注 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolRect" Content="▭" ToolTip="矩形" Style="{StaticResource ToolButton}"
+                                Click="OnToolRect"/>
+                        <Button x:Name="ToolArrow" Content="➤" ToolTip="箭头" Style="{StaticResource ToolButton}"
+                                Click="OnToolArrow"/>
+                        <Button x:Name="ToolPen" Content="✎" ToolTip="画笔" Style="{StaticResource ToolButton}"
+                                Click="OnToolPen"/>
+                        <Button x:Name="ToolMosaic" Content="▦" ToolTip="马赛克（涂抹）" Style="{StaticResource ToolButton}"
+                                Click="OnToolMosaic"/>
+                        <Button x:Name="ToolText" Content="T" ToolTip="文字" Style="{StaticResource ToolButton}"
+                                Click="OnToolText"/>
+                        <Button x:Name="ToolSerial" Content="①" ToolTip="序号（单击放置）" Style="{StaticResource ToolButton}"
+                                Click="OnToolSerial"/>
+                    </StackPanel>
+
+                    <!-- 组 2：v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolShape" Content="▢" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
+                                Click="OnToolShape"/>
+                        <Button x:Name="ToolEllipse" Content="◯" ToolTip="椭圆" Style="{StaticResource ToolButton}"
+                                Click="OnToolEllipse"/>
+                        <Button x:Name="ToolDiamond" Content="◇" ToolTip="菱形" Style="{StaticResource ToolButton}"
+                                Click="OnToolDiamond"/>
+                        <Button x:Name="ToolBubble" Content="☁" ToolTip="思考气泡" Style="{StaticResource ToolButton}"
+                                Click="OnToolBubble"/>
+                    </StackPanel>
+
+                    <!-- 组 3：v0.4.1 高亮族（Task 5）：在选区外压暗、选区保持明亮 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolHighlight" Content="▣" ToolTip="矩形高亮（四周压暗）" Style="{StaticResource ToolButton}"
+                                Click="OnToolHighlight"/>
+                        <Button x:Name="ToolSpotlight" Content="◎" ToolTip="聚光灯（椭圆压暗）" Style="{StaticResource ToolButton}"
+                                Click="OnToolSpotlight"/>
+                    </StackPanel>
+
+                    <!-- 组 4：撤销 / 重做 / OCR -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
+                                Click="OnUndo"/>
+                        <Button x:Name="BtnRedo" Content="↷" ToolTip="重做 (Ctrl+Y)" Style="{StaticResource ToolButton}"
+                                Click="OnRedo"/>
+                        <Button x:Name="BtnOcr" Content="⛁" ToolTip="识别图中文字" Style="{StaticResource ToolButton}"
+                                Click="OnOcr"/>
+                    </StackPanel>
+
+                    <!-- 组 5：取消 / 完成 -->
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnCancel" Content="✗" ToolTip="取消 (Esc)" Style="{StaticResource ToolButton}"
+                                Click="OnCancel"/>
+                        <Button x:Name="BtnOk" Content="✓" ToolTip="完成 (Enter)" Style="{StaticResource ToolButton}"
+                                Click="OnConfirm"/>
+                    </StackPanel>
+                </WrapPanel>
 
                 <!-- 颜色行：选中哪个，新画的标注就用哪个颜色 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
