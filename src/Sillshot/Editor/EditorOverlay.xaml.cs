@@ -38,6 +38,12 @@ public enum EditorTool
     // ---- v0.4.1 滤镜族（Task 7）----
     RectFilter,   // 矩形滤镜：拖框，整块施加当前滤镜种类
     PenFilter,    // 画笔滤镜：涂抹，轨迹上施加当前滤镜种类
+
+    // ---- v0.4.1 说明性标注族（Task 8）----
+    // 注意：`Bubble` 这个枚举名**已被 Task 4 的思考气泡占用**（ShapeAnnotation + ShapeKind.ThoughtBubble），
+    // 不能再复用来做对话气泡，否则会把既有工具的含义偷换掉。对话气泡单独叫 ChatBubble。
+    ChatBubble,   // 对话气泡：拖出椭圆主体，尾巴在底部居中、尖朝下
+    Bracket,      // 括号包注：拖框，左右两侧各一个「⌐」
 }
 
 /// <summary>
@@ -92,6 +98,16 @@ public partial class EditorOverlay : Window
     /// <summary>当前选中的滤镜种类（工具条的「滤镜种类」循环按钮切换）。</summary>
     private FilterKind _filterKind = FilterKind.Mosaic;
 
+    /// <summary>
+    /// 当前文字字号（v0.4.1 Task 8）：工具条 A- / A+ 调整，夹在
+    /// <see cref="TextAnnotation.MinFontSize"/>~<see cref="TextAnnotation.MaxFontSize"/>。
+    /// 只影响之后新输入的文字；已提交的文字各自记住自己的字号（撤销语义不变）。
+    /// </summary>
+    private double _fontSize = 20;
+
+    /// <summary>字号每次增减的步长。</summary>
+    private const double FontSizeStep = 2;
+
     /// <summary>序号徽章的直径（图像像素）。</summary>
     private const double SerialDiameter = 28;
 
@@ -124,6 +140,7 @@ public partial class EditorOverlay : Window
 
         UpdateUndoButtons();
         UpdateColorSelection();
+        SetFontSize(_fontSize);       // 初始化 A- / A+ 的可用状态与提示（Task 8）
         SelectTool(EditorTool.Pen);   // 微信默认就是画笔
 
         Loaded += (_, _) =>
@@ -213,6 +230,8 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolPenEraser, tool == EditorTool.PenEraser);
         SetToolButton(ToolRectFilter, tool == EditorTool.RectFilter);
         SetToolButton(ToolPenFilter, tool == EditorTool.PenFilter);
+        SetToolButton(ToolChatBubble, tool == EditorTool.ChatBubble);
+        SetToolButton(ToolBracket, tool == EditorTool.Bracket);
 
         // 马赛克/画笔擦除/画笔滤镜用十字光标更好涂；其它用默认箭头。
         InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser or EditorTool.PenFilter
@@ -290,6 +309,29 @@ public partial class EditorOverlay : Window
     private void OnToolPenEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenEraser);
     private void OnToolRectFilter(object sender, RoutedEventArgs e) => SelectTool(EditorTool.RectFilter);
     private void OnToolPenFilter(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenFilter);
+    private void OnToolChatBubble(object sender, RoutedEventArgs e) => SelectTool(EditorTool.ChatBubble);
+    private void OnToolBracket(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bracket);
+
+    // ---------------- 字号调节（v0.4.1 Task 8） ----------------
+
+    /// <summary>当前文字字号（供验证读取）。</summary>
+    public int CurrentFontSize => (int)_fontSize;
+
+    private void OnFontUp(object sender, RoutedEventArgs e) => SetFontSize(_fontSize + FontSizeStep);
+    private void OnFontDown(object sender, RoutedEventArgs e) => SetFontSize(_fontSize - FontSizeStep);
+
+    /// <summary>
+    /// 夹到 12~48 并更新按钮提示。越界时**保持原值**而不是贴边——
+    /// 贴边会让用户以为还能继续点，实际什么都没变，提示里直接报当前值更诚实。
+    /// </summary>
+    internal void SetFontSize(double size)
+    {
+        _fontSize = Math.Clamp(size, TextAnnotation.MinFontSize, TextAnnotation.MaxFontSize);
+        BtnFontUp.IsEnabled = _fontSize < TextAnnotation.MaxFontSize;
+        BtnFontDown.IsEnabled = _fontSize > TextAnnotation.MinFontSize;
+        BtnFontUp.ToolTip = $"字号增大（当前 {CurrentFontSize}）";
+        BtnFontDown.ToolTip = $"字号减小（当前 {CurrentFontSize}）";
+    }
 
     // ---------------- 颜色选择 ----------------
 
@@ -580,6 +622,27 @@ public partial class EditorOverlay : Window
                 }
                 _penFilterPoints = null;
                 break;
+
+            // ---- v0.4.1 说明性标注族（Task 8）----
+            // 对话气泡：拖出的框是**椭圆主体**，尾巴尖固定在主体正下方。
+            // 主体太小时 PushIfMeaningful 会丢弃（与其它工具同一判据）。
+            case EditorTool.ChatBubble:
+            {
+                var body = RectFrom(startPx, endPx);
+                // 尾巴长度 = 主体高度的 25%（至少 12 像素，太短看不出是尾巴）。
+                var tailLength = Math.Max(12, body.Height * 0.25);
+                PushIfMeaningful(new BubbleAnnotation(
+                    body,
+                    new Point(body.X + body.Width / 2, body.Y + body.Height + tailLength),
+                    _color));
+                break;
+            }
+
+            // 括号包注：拖框，竖直版（左右两侧括住）。
+            case EditorTool.Bracket:
+                PushIfMeaningful(new BracketAnnotation(
+                    RectFrom(startPx, endPx), BracketOrientation.Vertical, _color));
+                break;
         }
 
         RedrawInk(null, null);
@@ -670,7 +733,7 @@ public partial class EditorOverlay : Window
             if (text.Length == 0) return;
 
             var sp = ToSourcePixel(canvasPoint);
-            _annotations.Push(new TextAnnotation(text, sp.X, sp.Y, 20, _color));
+            _annotations.Push(new TextAnnotation(text, sp.X, sp.Y, _fontSize, _color));
             UpdateUndoButtons();
             RedrawInk(null, null);
         }
@@ -737,10 +800,11 @@ public partial class EditorOverlay : Window
         if (_dragging && tentativeEnd is not null &&
             (_tool == EditorTool.Shape || _tool == EditorTool.Ellipse ||
              _tool == EditorTool.Diamond || _tool == EditorTool.Bubble ||
-             _tool == EditorTool.Highlight || _tool == EditorTool.Spotlight))
+             _tool == EditorTool.Highlight || _tool == EditorTool.Spotlight ||
+             _tool == EditorTool.ChatBubble || _tool == EditorTool.Bracket))
         {
             var rect = RectFrom(_dragStart, tentativeEnd.Value);
-            var ellipse = _tool is EditorTool.Ellipse or EditorTool.Spotlight;
+            var ellipse = _tool is EditorTool.Ellipse or EditorTool.Spotlight or EditorTool.ChatBubble;
             Shape preview = ellipse
                 ? new Ellipse { Width = rect.Width, Height = rect.Height }
                 : new Rectangle { Width = rect.Width, Height = rect.Height };

@@ -256,35 +256,83 @@ public sealed class MosaicAnnotation : Annotation
     public int BlockSize => _blockSize;
 }
 
-/// <summary>文字标注。</summary>
+/// <summary>
+/// 文字标注。
+///
+/// v0.4.1 Task 8 增强：字号可变（工具条 A- / A+ 从 <see cref="FontSize"/> 读当前值）、
+/// 可切粗体、可换字体。**新增的三个都是可选参数**，既有三参/四参调用行为不变。
+/// </summary>
 public sealed class TextAnnotation : Annotation
 {
+    /// <summary>字号下限（与工具条 A- 的夹取范围一致）。</summary>
+    public const double MinFontSize = 12;
+
+    /// <summary>字号上限（与工具条 A+ 的夹取范围一致）。</summary>
+    public const double MaxFontSize = 48;
+
+    /// <summary>默认字体：微软雅黑（既有行为写死的就是它）。</summary>
+    public const string DefaultFontFamily = "Microsoft YaHei";
+
     private readonly string _text;
     private readonly double _x;
     private readonly double _y;
     private readonly double _fontSize;
     private readonly Color _color;
+    private readonly bool _bold;
+    private readonly string _fontFamily;
 
-    public TextAnnotation(string text, double x, double y, double fontSize = 20, Color? color = null)
+    public TextAnnotation(
+        string text, double x, double y,
+        double fontSize = 20, Color? color = null,
+        bool bold = true, string fontFamily = DefaultFontFamily)
     {
         _text = text;
         _x = x;
         _y = y;
         _fontSize = fontSize;
         _color = color ?? Color.FromRgb(0xED, 0x4B, 0x4B);
+        _bold = bold;
+        // 空字体名会让 Typeface 退化成系统默认字体，但预览的 TextBlock 会静默用默认值，
+        // 两边不一致；这里统一收回默认值，保证预览与烘焙同源。
+        _fontFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily;
     }
 
+    /// <summary>
+    /// 覆盖矩形（**估算法**，不是真实文本度量）。
+    ///
+    /// ⚠ v0.4.1 Task 8 明确**不动这个公式**：编辑器用它判断"太小的误点要不要丢弃"
+    /// （<c>PushIfMeaningful</c> 里的 <c>Bounds.Width &lt; 3</c>），改了会让别的工具的
+    /// 丢弃判据跟着变。字号/粗体/字体的增强**不参与**这个估算，属于有意为之。
+    /// </summary>
     public override Rect Bounds =>
         new(_x, _y, Math.Max(1, _text.Length * _fontSize * 0.6), _fontSize * 1.4);
 
+    /// <summary>当前字号（工具条 A- / A+ 显示与夹取用）。</summary>
+    public int FontSize => (int)Math.Round(_fontSize);
+
+    /// <summary>是否粗体（供验证读取）。</summary>
+    public bool Bold => _bold;
+
+    /// <summary>字体名（供验证读取）。</summary>
+    public string FontFamily => _fontFamily;
+
+    /// <summary>与 <see cref="_bold"/> 对应的 WPF 字重。</summary>
+    private FontWeight Weight => _bold ? FontWeights.Bold : FontWeights.Normal;
+
     public override void Render(Canvas layer, double ox, double oy, double s)
     {
+        // 未布局（或截图异常）时 s 可能是 NaN / 0 / 负数：
+        // `Math.Max(8, NaN)` 返回 NaN，直接赋给 FontSize 会抛 ArgumentException（Task 8 探针实测）。
+        // 用 !(x > 0) 而不是 x <= 0：NaN 参与任何比较都是 false，只有取反才拦得住它。
+        if (!(s > 0)) return;
+
         var tb = new TextBlock
         {
             Text = _text,
             Foreground = BrushOf(_color),
             FontSize = Math.Max(8, _fontSize * s),
-            FontWeight = FontWeights.Bold,
+            FontWeight = Weight,
+            FontFamily = new FontFamily(_fontFamily),
             IsHitTestVisible = false,
         };
         Canvas.SetLeft(tb, ox + _x * s);
@@ -298,8 +346,10 @@ public sealed class TextAnnotation : Annotation
             _text,
             System.Globalization.CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
-            new Typeface("Microsoft YaHei"),
-            _fontSize,
+            new Typeface(new FontFamily(_fontFamily), FontStyles.Normal, Weight, FontStretches.Normal),
+            // 字号 <=0 / NaN 时 FormattedText 会抛 ArgumentOutOfRangeException（Task 8 探针实测）。
+            // 只在这里兜底，**不动 _fontSize 字段**——Bounds 的估算公式必须保持原样。
+            !(_fontSize > 0) || double.IsNaN(_fontSize) ? MinFontSize : _fontSize,
             BrushOf(_color),
             1.0);
         dc.DrawText(ft, new Point(_x, _y));

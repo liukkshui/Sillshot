@@ -77,6 +77,20 @@
                                 Click="OnToolSerial"/>
                     </StackPanel>
 
+                    <!-- 组 1b：v0.4.1 说明性标注族（Task 8）：对话气泡 / 括号包注 + 文字字号调节。
+                         字号按钮 A- / A+ 夹在 12~48 之间，只影响**之后新输入**的文字，
+                         已提交的文字标注各自记住自己的字号（不全局生效，撤销语义不变）。 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolChatBubble" Content="💬" ToolTip="对话气泡（拖出气泡主体，尾巴朝下）" Style="{StaticResource ToolButton}"
+                                Click="OnToolChatBubble"/>
+                        <Button x:Name="ToolBracket" Content="〔" ToolTip="括号包注（拖框，左右两侧括住）" Style="{StaticResource ToolButton}"
+                                Click="OnToolBracket"/>
+                        <Button x:Name="BtnFontDown" Content="A-" ToolTip="字号减小" Style="{StaticResource ToolButton}"
+                                Click="OnFontDown"/>
+                        <Button x:Name="BtnFontUp" Content="A+" ToolTip="字号增大" Style="{StaticResource ToolButton}"
+                                Click="OnFontUp"/>
+                    </StackPanel>
+
                     <!-- 组 2：v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
                         <Button x:Name="ToolShape" Content="▢" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
