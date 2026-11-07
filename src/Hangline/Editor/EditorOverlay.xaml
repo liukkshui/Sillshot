@@ -97,6 +97,14 @@
                                 Click="OnToolSpotlight"/>
                     </StackPanel>
 
+                    <!-- 组 3b：v0.4.1 擦除族（Task 6）：擦除不是涂白，是让被盖住的标注消失 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="ToolRectEraser" Content="⌫" ToolTip="矩形擦除（拖框擦掉框内标注）" Style="{StaticResource ToolButton}"
+                                Click="OnToolRectEraser"/>
+                        <Button x:Name="ToolPenEraser" Content="⌧" ToolTip="画笔擦除（涂抹擦掉经过的标注）" Style="{StaticResource ToolButton}"
+                                Click="OnToolPenEraser"/>
+                    </StackPanel>
+
                     <!-- 组 4：撤销 / 重做 / OCR -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
                         <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"

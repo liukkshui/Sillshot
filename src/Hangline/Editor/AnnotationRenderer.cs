@@ -23,8 +23,26 @@ public static class AnnotationRenderer
         // 先把原图读成像素数组（马赛克要直接改像素）。
         var pixels = CopyPixels(source);
 
+        // 0) 擦除剔除（v0.4.1 Task 6）：必须在动像素之前算出来，
+        //    因为被擦掉的马赛克也不该再像素化。
+        //
+        //    擦除的语义是「让被覆盖的其它标注消失，露出底下原图」——**remove，不是涂白**。
+        //    所以这里只算一份"应该画的标注列表"，后面的像素阶段与矢量阶段都用它。
+        var erasers = ErasersOf(annotations);
+
+        // 没有擦除标注时走快路径，连列表复制都省了（既有行为保持逐字不变）。
+        // 擦除标注自身永远不参与绘制：它们只贡献剔除效果。
+        // 不依赖"它的中心点会落进自己的区域所以被自己剔掉"——那个推断对弯曲的
+        // 画笔轨迹不成立（L 形轨迹的包围盒中心离轨迹有几十像素，可能不被自己覆盖）。
+        var toDraw = erasers.Count == 0
+            ? annotations
+            : RemoveErasers(EraseMask.Filter(
+                annotations,
+                erasers,
+                a => new Rect2(a.Bounds.X, a.Bounds.Y, a.Bounds.Width, a.Bounds.Height)));
+
         // 1) 马赛克先改像素（必须在画标注之前，否则线会被块化）。
-        foreach (var a in annotations.OfType<MosaicAnnotation>())
+        foreach (var a in toDraw.OfType<MosaicAnnotation>())
         {
             // 微信风格的涂抹式马赛克：按轨迹覆盖的块逐个像素化。
             var brush = MosaicBrush.ComputeTiles(a.Path, a.Radius, a.BlockSize);
@@ -45,7 +63,7 @@ public static class AnnotationRenderer
             dc.DrawImage(mosaicApplied, new Rect(0, 0, w, h));
             // 整张原图的矩形（原图像素坐标）。压暗整图 / 选区挖洞类标注需要它。
             var imageBounds = new Rect(0, 0, w, h);
-            foreach (var a in annotations)
+            foreach (var a in toDraw)
             {
                 if (a is MosaicAnnotation) continue;   // 已经在像素层做过
                 a.Draw(dc, imageBounds);
@@ -56,6 +74,34 @@ public static class AnnotationRenderer
         rtb.Render(visual);
         rtb.Freeze();
         return rtb;
+    }
+
+    /// <summary>
+    /// 收集列表里所有擦除标注的区域（v0.4.1 Task 6）。没有擦除标注时返回空列表，
+    /// 让 <see cref="EraseMask.Filter"/> 走"原样返回"的快路径。
+    /// </summary>
+    private static IReadOnlyList<EraseRegion> ErasersOf(IReadOnlyList<Annotation> annotations)
+    {
+        var regions = new List<EraseRegion>();
+        foreach (var a in annotations)
+        {
+            if (a is EraserAnnotation e) regions.Add(e.ToRegion());
+        }
+        return regions;
+    }
+
+    /// <summary>
+    /// 从列表里去掉擦除标注本身：它们不画任何东西，只贡献剔除效果。
+    /// </summary>
+    private static IReadOnlyList<Annotation> RemoveErasers(IReadOnlyList<Annotation> annotations)
+    {
+        var kept = new List<Annotation>(annotations.Count);
+        foreach (var a in annotations)
+        {
+            if (a is EraserAnnotation) continue;
+            kept.Add(a);
+        }
+        return kept;
     }
 
     private static byte[] CopyPixels(BitmapSource source)
