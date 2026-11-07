@@ -65,6 +65,13 @@ public sealed class Stitcher
 
     public int Offset => _offset;
 
+    /// <summary>
+    /// 上一轮被采纳的 dy（惯性先验）。自动滚动时位移是渐进的，
+    /// 先试它命中率很高，可以跳过整个 LCS（那是每帧最贵的一步）。
+    /// 符号与返回值里的 dy 一致：&gt;0 表示内容向上移（往下翻）。
+    /// </summary>
+    public int LastDy { get; private set; }
+
     public int MaxCanvasHeight =>
         ScrollGeometry.MaxCanvasHeight(_w, _options.MaxCanvasHeight);
 
@@ -129,6 +136,10 @@ public sealed class Stitcher
         // dy 就是本次位移（>0 表示内容向下滚了），已在 FindOverlap 算好
         _offset = Math.Max(0, newTop);
 
+        // 惯性先验：记下这一轮被采纳的位移。回滚时它会是负值，
+        // 下一轮先验就指向正确的方向（不会永远只试「往前」）。
+        LastDy = dy;
+
         _lastFrame = cur;
         return new StitchResult(StitchStatus.Ok, dy, overlap, _contentH);
     }
@@ -148,6 +159,12 @@ public sealed class Stitcher
 
     /// <summary>
     /// 在上一帧尾部与新帧之间找重叠。返回 (startI, startJ, overlap) 或 null。
+    ///
+    /// v0.4.1 只做**增强**，主通道（行分段哈希 + LCS 多候选 + 覆盖分散 + 像素校验）
+    /// 一个字都没改：
+    /// - 入口处多一个**惯性先验**短路（自动滚动稳态时省掉最贵的 LCS）；
+    /// - 出口处多一个**块级运动估计兜底**（主通道判不出时才有机会生效）。
+    /// 两条都受 <see cref="ScrollCaptureOptions"/> 的开关控制，可一键退回 v0.4.0 行为。
     /// </summary>
     private (int StartI, int StartJ, int Overlap)? FindOverlap(byte[] prev, byte[] cur)
     {
@@ -156,6 +173,26 @@ public sealed class Stitcher
         // 新帧顶部可能有固定标题栏：按帧高的比例跳过，避免它把匹配带偏。
         var skipTop = (int)(h * _options.IgnoreTopRatio);
         if (skipTop >= h) skipTop = 0;
+
+        // ── 增强 1：惯性先验（在 LCS 之前短路）──
+        // 自动滚动稳态下每轮位移几乎相同，上一轮的 dy 就是最好的猜测。
+        // 要求「误差很小」（< 6.0）才短路：那是很干净的对齐，几乎不可能是巧合。
+        if (_options.EnableInertialPrior && LastDy != 0)
+        {
+            var prior = AlignmentRefiner.Refine(prev, cur, _w, _ignoreRightPixels, LastDy, searchRows: 2);
+            if (prior.Error < InertialPriorMaxError)
+            {
+                // 短路也必须过「不能跑到画布外」这一关（与主通道同一口径）。
+                // dy 为负时 Stitcher.Append 的既有语义就是「只移动视图、不新增内容」，
+                // 所以回滚不会被这条捷径变成「前进」，已拼内容也不会被截短。
+                var priorTop = _offset + prior.Dy;
+                var priorOverlap = (int)Math.Max(0, h - Math.Abs(prior.Dy));
+                if (priorTop >= 0 && priorOverlap > 0)
+                {
+                    return (prior.Dy, skipTop, priorOverlap);
+                }
+            }
+        }
 
         // 用**分段均值哈希**做主匹配通道：把整行切成 32 段各求均值（每通道按 8 归并）。
         // 既抗住真实界面重绘带来的 ±几级像素差，又比「整行单一均值」少几个数量级的碰撞概率。
@@ -237,8 +274,42 @@ public sealed class Stitcher
             return (newTop - _offset, q, cand.Length);
         }
 
+        // ── 增强 2：块级运动估计兜底（二路通道）──
+        // 主通道判不出可信运动 → 用块级（二维网格）估计器再判一次。
+        // 只有它明确给出「可信 Motion」时才采纳；Indeterminate / NoMotion 一律仍返回 null，
+        // 保持「拼不上就明确说拼不上」的既有契约（**绝不能硬拼**）。
+        // 这正是本次优化的核心区分：Indeterminate 不等于 NoMotion，更不等于「到底」。
+        if (_options.EnableTileFallback)
+        {
+            var est = TileMotionEstimator.Estimate(
+                prev, cur, _w, _ignoreRightPixels,
+                (int)(h * _options.IgnoreTopRatio), _options.TileMotion);
+
+            if (est.Outcome == MotionOutcome.Motion && est.Dy != 0)
+            {
+                // 块级估计已经是整数行精度，这里再细化一次只为把它锁到「局部最优」，
+                // 不再允许挪出 ±3 行（超出就不是这个候选了）。
+                // 注意符号：估计器的 dy 与主通道一致（>0 = 内容向上移 = 新帧更靠下）。
+                var refined = AlignmentRefiner.Refine(
+                    prev, cur, _w, _ignoreRightPixels, est.Dy, searchRows: 3);
+                var dy = refined.Dy;
+
+                // 兜底面对的画面本来就没那么「干净」（主通道正是因此在像素校验上否掉的），
+                // 所以这里不要求极低的误差，只守住「新帧顶端不能跑到画布外」这一关。
+                var fallbackTop = _offset + dy;
+                if (fallbackTop >= 0)
+                {
+                    var overlapGuess = Math.Max(0, h - Math.Abs(dy));
+                    return (dy, skipTop, overlapGuess);
+                }
+            }
+        }
+
         return null;
     }
+
+    /// <summary>惯性先验短路的最大平均误差：超过就认为这一轮变了，老实走主通道。</summary>
+    private const double InertialPriorMaxError = 6.0;
 
     /// <summary>重叠至少要占上一帧可用行数的这个比例。</summary>
     private const double MinInlierShare = 0.35;
