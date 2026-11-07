@@ -345,6 +345,22 @@ public partial class LineWindow : Window
         // 但屏幕外（不创建 PegView，节约）。SetLength 顺带把 ViewOffset clamp 回合法范围。
         _viewport.VisibleCount = Math.Clamp(VisibleCount, 1, 20);
         _viewport.SetLength(ordered.Count);
+
+        // v0.3.6：新增内容后**自动跳到它**，用户不用手动翻。
+        // 只在「确实多了一张、且最新那张换了」时跳，避免删除/撤销/重钉时把视口乱带；
+        // 也只在条子可见时跳——截图期间条子是隐藏的，跳过去没有意义。
+        var grew = ordered.Count > _lastCount
+            && newestId != Guid.Empty
+            && newestId != _lastNewestId;
+        if (grew)
+        {
+            var newestIndex = ordered.FindIndex(s => s.Id == newestId);
+            if (newestIndex >= 0 && _viewport.JumpToItem(newestIndex))
+            {
+                Log.Debug($"跳转到新图 index={newestIndex} viewOffset={_viewport.Offset}");
+            }
+        }
+
         var windowStart = _viewport.Offset;
         var window = ordered.Skip(windowStart).Take(_viewport.Count).ToList();
 

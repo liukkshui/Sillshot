@@ -59,6 +59,37 @@ public sealed class ViewportPage
         return _offset;
     }
 
+    /// <summary>
+    /// 把视口移到能看见第 <paramref name="itemIndex"/> 条的位置（v0.3.6）。
+    ///
+    /// 用途：新图落库后自动跳过去，用户不用手动翻。
+    /// 返回 true 表示**视口确实移动了**（调用方据此决定要不要重排）；
+    /// 该条已经可见、索引越界、或列表为空时不动，返回 false。
+    ///
+    /// 定位策略：
+    /// - 目标在视口左侧 → 把目标放到视口开头；
+    /// - 目标在视口右侧 → 把目标放到视口末尾（仍受整体上界 clamp，不会翻过头）；
+    /// - 本来就在视口内 → 不动（避免每次刷新都把用户正在看的位置顶走）。
+    /// </summary>
+    public bool JumpToItem(int itemIndex)
+    {
+        if (_length <= 0) return false;
+        if (itemIndex < 0 || itemIndex >= _length) return false;
+
+        // 已经看得见就不动。
+        if (itemIndex >= _offset && itemIndex < _offset + Count) return false;
+
+        var target = itemIndex < _offset
+            ? itemIndex                              // 往左：贴到开头
+            : itemIndex - VisibleCount + 1;          // 往右：贴到末尾
+
+        var clamped = ClampOffset(target);
+        if (clamped == _offset) return false;
+
+        _offset = clamped;
+        return true;
+    }
+
     /// <summary>按当前 offset 取的切片起点（= Offset）。</summary>
     public int ClampOffset(int offset)
     {
