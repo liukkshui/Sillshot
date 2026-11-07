@@ -8,6 +8,7 @@ using Sillshot.Hotkey;
 using Sillshot.Interop;
 using Sillshot.Line;
 using Sillshot.Screens;
+using Sillshot.ScrollCapture;
 using Sillshot.Services;
 using Sillshot.Tray;
 using Sillshot.UI;
@@ -19,6 +20,7 @@ public partial class App : Application
     private Mutex? _mutex;
     private TrayIcon? _tray;
     private HotkeyService? _hotkeys;
+    private ScrollCaptureController? _scrollCapture;
     private ShotStore? _store;
     private ScreenManager? _screens;
     private FullScreenWatcher? _fullScreen;
@@ -186,11 +188,13 @@ public partial class App : Application
             // 不要在 WndProc 里直接开 ShowDialog 的嵌套消息泵：等钩子返回后再跑。
             if (id == 1) Dispatcher.InvokeAsync(StartCapture);
             else if (id == 2) Dispatcher.InvokeAsync(TogglePrimaryLine);
+            else if (id == 5) Dispatcher.InvokeAsync(StartScrollCapture);
             else if (id == 3 && _debugRebuild) Dispatcher.InvokeAsync(() => screens.Rebuild(force: true));
             else if (id == 4 && _debugFullScreen) Dispatcher.InvokeAsync(() => _fullScreen?.Force(!_fullScreen.IsFullScreen));
         };
         if (!_hotkeys.Register(1, _settings.HotkeyCapture)) Log.Error("截图热键被占用");
         if (!_hotkeys.Register(2, _settings.HotkeyToggleLine)) Log.Error("切换热键被占用");
+        if (!_hotkeys.Register(5, _settings.HotkeyScrollCapture)) Log.Error("长截图热键被占用");
         if (_debugRebuild)
         {
             // Ctrl+Alt+R 在本机被别的进程占用（注册错误码 1409），调试重建换用 F10。
@@ -341,6 +345,80 @@ public partial class App : Application
         _clearTimer.Elapsed += (_, _) =>
             Dispatcher.Invoke(() => { _store?.RemoveAll(); Log.Info("定时：清空晾衣绳"); });
         _clearTimer.Start();
+    }
+
+    /// <summary>
+    /// 长截图入口（v0.4.0）：先框选区域，再把该区域的物理像素矩形交给 ScrollCaptureController。
+    /// 复用现有 CaptureOverlay 的框选交互，但**只要选区**，不要它裁出来的图。
+    /// </summary>
+    private void StartScrollCapture()
+    {
+        if (_capturing) return;
+
+        _capturing = true;
+        var hidden = new List<LineWindow>();
+        try
+        {
+            _screens?.SuspendForCapture();
+
+            if (_screens is not null)
+            {
+                foreach (var line in _screens.Lines)
+                {
+                    if (!line.IsVisible) continue;
+                    hidden.Add(line);
+                    line.Hide();
+                }
+            }
+
+            if (hidden.Count > 0)
+            {
+                Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+                Interop.NativeMethods.DwmFlush();
+            }
+
+            var (image, x, y) = Capture.ScreenCapture.CaptureVirtualScreen();
+            var scale = Interop.Dpi.ScaleAt(x + image.PixelWidth / 2, y + image.PixelHeight / 2);
+
+            var overlay = new Capture.CaptureOverlay(image, x, y, scale);
+            var rectPx = overlay.ShowDialogAndSelect();
+            if (rectPx is null)
+            {
+                Log.Info("长截图取消（未框选）");
+                return;
+            }
+
+            var scale2 = Interop.Dpi.ScaleAt(
+                rectPx.Value.X + rectPx.Value.Width / 2,
+                rectPx.Value.Y + rectPx.Value.Height / 2);
+
+            // 单屏校验：选区必须完整落在一个显示器内，否则缩放比例不一致无法对齐。
+            var midY = rectPx.Value.Y + rectPx.Value.Height / 2;
+            var leftScale = Interop.Dpi.ScaleAt(rectPx.Value.X, midY);
+            var rightScale = Interop.Dpi.ScaleAt(rectPx.Value.X + rectPx.Value.Width - 1, midY);
+            if (Math.Abs(leftScale - rightScale) > 0.01)
+            {
+                Log.Error("长截图选区跨越了不同缩放的显示器");
+                MessageBox.Show("长截图需要在单块屏幕内", "窗拍", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            _scrollCapture ??= new ScrollCaptureController();
+            _scrollCapture.Start(rectPx.Value, scale2, AcceptCapture);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("长截图取选区失败", ex);
+        }
+        finally
+        {
+            _capturing = false;
+            _screens?.ResumeAfterCapture();
+            foreach (var line in hidden)
+            {
+                if (!line.IsClosed) line.Show();
+            }
+        }
     }
 
     /// <summary>热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。</summary>
