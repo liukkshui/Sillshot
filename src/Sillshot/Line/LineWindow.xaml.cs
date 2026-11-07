@@ -464,27 +464,37 @@ public partial class LineWindow : Window
 
         // v0.3.2：等宽槽位 + 连续偏移定位（取代原来的「整排居中 + 变间距」）。
         //
-        // 布局模型：视口被切成 VisibleCount 个等宽槽位（槽宽由 ScrollLayout 给出），
-        // 每个相框占一个槽、在槽内水平居中。整体再按 _layout.Offset 左移，
+        // 布局模型：每个相框占一个等宽槽、在槽内水平居中，整体按 _layout.Offset 左移，
         // 于是滚动就是纯位移——不重建、不跳张、跟手。
         //
-        // 溢出相框：ScrollLayout 两侧各留 overflowEachSide（现在用 1）张，
-        // 它们的中心会落在槽位序列里，随偏移滚进/滚出视口。
+        // 槽宽怎么定，分两种情况（v0.3.6 修正）：
+        //
+        // 1) **没有溢出空间**（条目数 < VisibleCount + 2，也就是本来就不需要滚动）：
+        //    槽宽 = 视口宽 / 实际条目数 —— 让有限的几张图**均匀铺满整屏**。
+        //    早先这里固定按 VisibleCount+2 个槽算，条目少时右边会空出一大截（肉眼看是"右侧一大片空白"）。
+        //
+        // 2) **有溢出**（条目数够多、真的能滚）：槽宽 = 视口宽 / (VisibleCount + 2)，
+        //    给左右各留一张溢出位。这样 7 条正好铺满、每张都能被点到。
+        //
+        // 为什么第 1 种情况不能也留溢出位：条目不足时留出来的"溢出位"没有内容可放，
+        // 就是纯空白——正是需要修掉的那个毛病。
+        var overflowEachSide = 1;
+        var canScroll = _layout.ItemCount > _layout.VisibleCount + overflowEachSide * 2;
         var slotWidth = _layout.ItemWidth > 0 ? _layout.ItemWidth : width / Math.Max(1, VisibleCount);
 
-        // ── 槽位缩窄：给两侧溢出张留出空间（v0.3.2）──
-        //
-        // 用户的约束：「5 张完整可见」+「两侧有溢出张」+「溢出张可正常使用」三者同时成立。
-        //
-        // 如果槽宽 = 视口宽 / 5，5 个槽正好占满视口，两侧溢出张必定有一半落到屏幕外——
-        // 而本窗口是按逐像素 alpha 命中的，屏外部分收不到鼠标，那张就点不到。
-        //
-        // 解法：把两侧溢出张也算进槽位总数 —— 槽宽 = 视口宽 / (5 + 2) = 视口宽 / 7。
-        // 于是 7 条（5 完整 + 左右各 1 张溢出）正好铺满视口，全部落在屏幕内、都可交互。
-        // 代价是相邻照片的间隔变窄了（照片本身尺寸不变），这正是用户要的「缩窄间隔」。
-        var overflowEachSide = 1;
-        var totalSlots = _layout.VisibleCount + overflowEachSide * 2;
-        slotWidth = width / Math.Max(1, totalSlots);
+        if (!canScroll)
+        {
+            // 铺满：按实际渲染张数均分整屏。
+            slotWidth = width / Math.Max(1, _ordered.Count);
+            // 没有可滚区间时把偏移归零：铺满的语义是"这几张正好占满屏、不需要滚"。
+            _layout.Offset = 0;
+        }
+        else
+        {
+            // 缩窄：把两侧溢出位也算进槽位总数。
+            var totalSlots = _layout.VisibleCount + overflowEachSide * 2;
+            slotWidth = width / Math.Max(1, totalSlots);
+        }
         _layout.SetItemWidth(slotWidth);
         var centers = new List<double>(_ordered.Count);
         // 悬垂：挂载越多绳子中段坠得越狠。weight 用**屏上实际张数**（v0.3.2 起），
