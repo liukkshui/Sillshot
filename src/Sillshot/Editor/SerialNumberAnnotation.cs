@@ -3,7 +3,6 @@ namespace Sillshot.Editor;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Shapes;
 using Sillshot.Core;
 
 /// <summary>序号徽章的形状（参考 Snow Shot 的 SnowCanvasSerialNumberType）。</summary>
@@ -18,11 +17,21 @@ public enum BadgeShape
 /// <summary>
 /// 序号标注（v0.4.1）：在指定位置画一个带编号的徽章。
 ///
-/// 编号由编辑器维护（扫描栈内已有序号取 Max+1），不是在标注自己里算的——
-/// 这样「撤销后再新增」也不会和既有徽章重号（见计划 Ruling R5）。
+/// 编号由编辑器分配（扫栈内已有序号取 Max+1，见 Core 的 <see cref="SerialNumberSequence"/>）。
+///
+/// **预览与烘焙的一致性**：<see cref="Draw"/> 画在**原图像素**坐标系，是唯一真相；
+/// <see cref="Render"/> 不另画一套，而是把同一份几何套上「平移 + 等比缩放」放到画布上。
+/// 于是预览里的线宽/字号/文字基线，相对图片尺寸的比例与烘焙产物完全相同
+/// （即使确认时整图还要再缩到 70%，那也是等比缩小，相对比例不变）。
 /// </summary>
 public sealed class SerialNumberAnnotation : Annotation
 {
+    /// <summary>描边宽度（**原图像素**）。预览经缩放变换后自动等比缩放。</summary>
+    private const double StrokeWidthPx = 2;
+
+    /// <summary>字号 = 直径 × 该比例（原图像素）。</summary>
+    private const double FontSizeRatio = 0.5;
+
     private readonly long _number;
     private readonly double _centerX;
     private readonly double _centerY;
@@ -48,42 +57,37 @@ public sealed class SerialNumberAnnotation : Annotation
     public override Rect Bounds => new(
         _centerX - _diameter / 2, _centerY - _diameter / 2, _diameter, _diameter);
 
+    /// <summary>徽章底色：实心用纯色，描边用 0x22 的淡填充。</summary>
+    private Brush FillOf(bool solid) => solid
+        ? BrushOf(_color)
+        : new SolidColorBrush(Color.FromArgb(0x22, _color.R, _color.G, _color.B));
+
+    /// <summary>
+    /// 预览：**直接复用 <see cref="Draw"/> 的几何**，只套一层「平移 + 等比缩放」变换。
+    ///
+    /// 为什么这样做（I-3）：如果预览自己另画一套（各自的描边公式、各自的文字度量），
+    /// 两边的魔数迟早会漂移——第一版就漂了（预览 `Math.Max(1, 2*scale)`、烘焙固定 2；
+    /// 预览文字靠 `top + size*0.22` 猜偏移、烘焙靠 `FormattedText` 真实度量）。
+    /// 改成"把原图像素坐标搬到画布、再整体缩放"之后，笔画粗细、字号、文字基线
+    /// 全部由 <see cref="Draw"/> 这唯一真相决定，预览与烘焙**在数学上不可能不一致**。
+    /// </summary>
     public override void Render(Canvas layer, double ox, double oy, double scale)
     {
-        var size = _diameter * scale;
-        var left = ox + _centerX * scale - size / 2;
-        var top = oy + _centerY * scale - size / 2;
+        // 未布局（或截图异常）时 scale 可能是 NaN / 0 / 负数，算下去字号会收到 NaN 而抛。
+        // 用 !(x > 0) 而不是 x <= 0：NaN 参与任何比较都是 false，只有取反才拦得住它。
+        if (!(scale > 0)) return;
 
-        // 底：描边 or 实心
-        Shape badge = _shape is BadgeShape.OutlinedCircle or BadgeShape.SolidCircle
-            ? new Ellipse()
-            : new Rectangle { RadiusX = size * 0.15, RadiusY = size * 0.15 };
-
-        var solid = _shape is BadgeShape.SolidCircle or BadgeShape.SolidSquare;
-        badge.Width = size;
-        badge.Height = size;
-        badge.Fill = solid ? BrushOf(_color) : new SolidColorBrush(Color.FromArgb(0x22, _color.R, _color.G, _color.B));
-        badge.Stroke = BrushOf(_color);
-        badge.StrokeThickness = Math.Max(1, 2 * scale);
-        badge.IsHitTestVisible = false;
-        Canvas.SetLeft(badge, left);
-        Canvas.SetTop(badge, top);
-        layer.Children.Add(badge);
-
-        // 数字
-        var text = new TextBlock
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
         {
-            Text = SerialNumberFormat.ToText(_number, NumericStyle.Arabic),
-            Foreground = solid ? Brushes.White : BrushOf(_color),
-            FontSize = Math.Max(8, size * 0.5),
-            FontWeight = FontWeights.Bold,
-            IsHitTestVisible = false,
-            Width = size,
-            TextAlignment = TextAlignment.Center,
-        };
-        Canvas.SetLeft(text, left);
-        Canvas.SetTop(text, top + size * 0.22);
-        layer.Children.Add(text);
+            dc.PushTransform(new TranslateTransform(ox, oy));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            Draw(dc);                       // 同一份几何，同一套参数
+            dc.Pop();                       // ScaleTransform
+            dc.Pop();                       // TranslateTransform
+        }
+
+        layer.Children.Add(new VisualHost(visual) { IsHitTestVisible = false });
     }
 
     public override void Draw(DrawingContext dc)
@@ -92,26 +96,42 @@ public sealed class SerialNumberAnnotation : Annotation
         var rect = new Rect(_centerX - r, _centerY - r, _diameter, _diameter);
         var solid = _shape is BadgeShape.SolidCircle or BadgeShape.SolidSquare;
 
-        var pen = new Pen(BrushOf(_color), 2);
-        var fill = solid
-            ? BrushOf(_color)
-            : new SolidColorBrush(Color.FromArgb(0x22, _color.R, _color.G, _color.B));
+        var pen = new Pen(BrushOf(_color), StrokeWidthPx);
+        var fill = FillOf(solid);
 
         if (_shape is BadgeShape.OutlinedCircle or BadgeShape.SolidCircle)
             dc.DrawEllipse(fill, pen, new Point(_centerX, _centerY), r, r);
         else
             dc.DrawRoundedRectangle(fill, pen, rect, _diameter * 0.15, _diameter * 0.15);
 
-        var ft = new FormattedText(
-            SerialNumberFormat.ToText(_number, NumericStyle.Arabic),
-            System.Globalization.CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            new Typeface("Microsoft YaHei"),
-            _diameter * 0.5,
-            solid ? Brushes.White : BrushOf(_color), 1.0);
+        var ft = FormatText(solid);
 
         dc.DrawText(ft, new Point(
             _centerX - ft.Width / 2,
             _centerY - ft.Height / 2));
+    }
+
+    /// <summary>
+    /// 按**原图像素**字号构造序号文本。预览与烘焙共用，保证字形与基线一致。
+    /// </summary>
+    private FormattedText FormatText(bool solid) => new(
+        SerialNumberFormat.ToText(_number, NumericStyle.Arabic),
+        System.Globalization.CultureInfo.CurrentCulture,
+        FlowDirection.LeftToRight,
+        new Typeface("Microsoft YaHei"),
+        _diameter * FontSizeRatio,
+        solid ? Brushes.White : BrushOf(_color),
+        1.0);
+
+    /// <summary>把一个已画好的 <see cref="DrawingVisual"/> 放进 Canvas 的轻量宿主。</summary>
+    private sealed class VisualHost : FrameworkElement
+    {
+        private readonly Visual _child;
+
+        public VisualHost(Visual child) => _child = child;
+
+        protected override int VisualChildrenCount => 1;
+
+        protected override Visual GetVisualChild(int index) => _child;
     }
 }

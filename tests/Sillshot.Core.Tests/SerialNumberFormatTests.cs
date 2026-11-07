@@ -36,6 +36,7 @@ public class SerialNumberFormatTests
     [InlineData(900, "CM")]
     [InlineData(1000, "M")]
     [InlineData(3999, "MMMCMXCIX")]
+    [InlineData(4000, "4000")]     // 超 3999 退化为阿拉伯数字
     public void RomanUsesSubtractiveNotation(long n, string expected)
         => Assert.Equal(expected, SerialNumberFormat.ToText(n, NumericStyle.Roman));
 
@@ -71,6 +72,8 @@ public class SerialNumberFormatTests
     [InlineData(111, "一百一十一")]
     [InlineData(1000, "一千")]
     [InlineData(1001, "一千零一")]
+    [InlineData(9999, "九千九百九十九")]
+    [InlineData(10000, "10000")]   // 超 9999 退化为阿拉伯数字
     public void ChineseNumbers(long n, string expected)
         => Assert.Equal(expected, SerialNumberFormat.ToText(n, NumericStyle.Chinese));
 
