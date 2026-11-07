@@ -51,9 +51,54 @@ public static class RowHash
     }
 
     /// <summary>
+    /// 计算一行的**分段均值哈希**：把整行切成 32 段，每段求 RGB 均值（每通道按 8 归并），
+    /// 再把 32 个分量的哈希混成一个 64 位值。
+    ///
+    /// 为什么不用「整行单一均值」：那只剩 32 个灰度档，长图拼到上千行必然碰撞。
+    /// 分段后等效维度是 32×3，碰撞概率大幅下降，同时仍保留抗噪性
+    /// （重绘导致的 ±几级像素差会被 8 归并吃掉）。
+    /// </summary>
+    public static ulong RowSegmentHash(ReadOnlySpan<byte> rowBgra, int effectiveWidthPx)
+    {
+        const int Segments = 32;
+        var n = Math.Min(effectiveWidthPx, rowBgra.Length / 4);
+        if (n <= 0) return 0;
+
+        var h = 0UL;
+        for (var seg = 0; seg < Segments; seg++)
+        {
+            var start = n * seg / Segments;
+            var end = Math.Max(start + 1, n * (seg + 1) / Segments);
+            if (end > n) end = n;
+
+            long bSum = 0, gSum = 0, rSum = 0;
+            for (var x = start; x < end; x++)
+            {
+                var i = x * 4;
+                bSum += rowBgra[i];
+                gSum += rowBgra[i + 1];
+                rSum += rowBgra[i + 2];
+            }
+
+            var count = Math.Max(1, end - start);
+            var r = (ulong)((rSum / count / ToneQuantum) * ToneQuantum);
+            var g = (ulong)((gSum / count / ToneQuantum) * ToneQuantum);
+            var b = (ulong)((bSum / count / ToneQuantum) * ToneQuantum);
+
+            var segHash = r * 73856093UL + g * 19349663UL + b * 83492791UL;
+            // 把每段的哈希旋转后混进总哈希：位置信息也参与区分。
+            h ^= (segHash << (seg % 53)) | (segHash >> (64 - seg % 53));
+            h *= FingerprintMix;
+        }
+
+        return h;
+    }
+
+    /// <summary>
     /// 计算一行的逐像素指纹：8 字节一个字，`rotate_left(5) ^ word` 再混一个常数。
     ///
-    /// 每一步都可逆，所以「只差一个字节」的两行必然得到不同指纹——这是它比均值哈希强的地方。
+    /// 每一步都可逆，所以「只差一个字节」的两行必然得到不同指纹——
+    /// 精确但要**求像素完全一致**，真实界面的重绘差异会让它失效，所以只用作备用通道。
     /// </summary>
     public static ulong RowFingerprint(ReadOnlySpan<byte> rowBgra, int effectiveWidthPx)
     {
@@ -103,6 +148,26 @@ public static class RowHash
         {
             var row = bgra.Slice(y * stride, stride);
             result[y - yStart] = RowToneHash(row, effectiveWidth);
+        }
+        return result;
+    }
+
+    /// <summary>逐行计算整幅图的分段均值哈希（抗噪，拼接主通道）。</summary>
+    public static ulong[] ComputeRowSegmentHashes(
+        ReadOnlySpan<byte> bgra, int width, int yStart, int yEnd, int ignoreRightPixels)
+    {
+        var effectiveWidth = EffectiveWidth(width, ignoreRightPixels);
+        var stride = width * 4;
+
+        var height = stride > 0 ? bgra.Length / stride : 0;
+        yStart = Math.Clamp(yStart, 0, height);
+        yEnd = Math.Clamp(yEnd, yStart, height);
+
+        var result = new ulong[yEnd - yStart];
+        for (var y = yStart; y < yEnd; y++)
+        {
+            var row = bgra.Slice(y * stride, stride);
+            result[y - yStart] = RowSegmentHash(row, effectiveWidth);
         }
         return result;
     }
