@@ -13,7 +13,17 @@
             <!-- 暗幕：只在框选时压暗未选区，浓度刻意很淡（0x24 约 14%），
                  保证用户仍能清楚看到屏幕内容再决定截哪里。 -->
             <Path x:Name="Dim" Fill="#24000000"/>
+            <!-- 把手层放在选区之上：松手后可调整框时显示四角把手 -->
+            <Canvas x:Name="HandleLayer"/>
             <Rectangle x:Name="Sel" Stroke="White" StrokeThickness="1.5" Visibility="Collapsed"/>
+            <!-- v0.3.2 悬停预览：光标停在某个窗口上时，用这条高亮框提示"还会截这里"。
+                 与选区用不同颜色（青色），一眼能分清"正在拖的"和"悬停候选的"。 -->
+            <Rectangle x:Name="HoverFrame" Stroke="#FF3DD6F5" StrokeThickness="2"
+                       Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Border x:Name="HoverTag" Background="#CC0A4E5C" CornerRadius="4" Padding="6,2"
+                    Visibility="Collapsed" IsHitTestVisible="False">
+                <TextBlock x:Name="HoverText" Foreground="White" FontSize="11"/>
+            </Border>
             <Border x:Name="SizeTag" Background="#CC000000" CornerRadius="4" Padding="6,2"
                     Visibility="Collapsed">
                 <TextBlock x:Name="SizeText" Foreground="White" FontSize="11"/>

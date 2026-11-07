@@ -128,4 +128,48 @@ internal static class NativeMethods
         if (!GetCursorPos(out var pt)) return null;
         return new System.Windows.Point(pt.X, pt.Y);
     }
+
+    // ---- v0.3.2 悬停识别窗口 ----
+
+    /// <summary>GA_ROOT：从子窗口上溯到顶层窗口。Chrome/浏览器会返回渲染子窗口，必须先上溯。</summary>
+    public const uint GA_ROOT = 2;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(POINT pt);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    /// <summary>
+    /// 取光标下那个**顶层窗口**的矩形（物理像素）；取不到返回 null。
+    ///
+    /// 必须走 WindowFromPoint → GetAncestor(GA_ROOT) 两步：直接拿 WindowFromPoint
+    /// 得到的是最深层子窗口（实测浏览器会给一个铺满全屏的渲染子窗口），
+    /// 套上去就成了整个屏幕，用户根本选不中单个窗口。
+    /// </summary>
+    public static RECT? WindowRectUnderCursor()
+    {
+        if (!GetCursorPos(out var pt)) return null;
+
+        var child = WindowFromPoint(pt);
+        if (child == IntPtr.Zero) return null;
+
+        var root = GetAncestor(child, GA_ROOT);
+        if (root == IntPtr.Zero) root = child;
+
+        return GetWindowRect(root, out var rect) ? rect : null;
+    }
+
+    /// <summary>光标下那个顶层窗口是否属于本进程。</summary>
+    public static bool IsForegroundOfThisProcess(IntPtr hWnd)
+    {
+        GetWindowThreadProcessId(hWnd, out var pid);
+        return (int)pid == Environment.ProcessId;
+    }
 }
