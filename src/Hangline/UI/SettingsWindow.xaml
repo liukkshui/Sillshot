@@ -57,6 +57,25 @@
                 <CheckBox x:Name="AutoShowShot" Content="截图后自动弹出晾衣绳" Margin="0,0,0,6"/>
                 <CheckBox x:Name="AutoShowCopy" Content="复制文本后自动弹出晾衣绳" Margin="0,0,0,4"/>
 
+                <!-- 弹出停留时间：条子自动弹出后至少停留多久，期间光标不在绳上也不收。
+                     单位按秒（滑块用秒才直观），换算与夹紧全在 DwellTime 里。 -->
+                <TextBlock x:Name="DwellLabel" Margin="0,12,0,4"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Slider x:Name="DwellSlider" Grid.Column="0"
+                            Minimum="0.5" Maximum="10"
+                            TickFrequency="0.5" IsSnapToTickEnabled="True"
+                            VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <Button x:Name="DwellReset" Grid.Column="1" Content="恢复默认"
+                            Padding="10,2" VerticalAlignment="Center"
+                            Click="OnResetDwell"/>
+                </Grid>
+                <TextBlock Text="条子自动弹出后至少停留这么久；此期间即使光标不在绳上也不会收起。"
+                           Foreground="#666" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,4"/>
+
                 <Border Style="{StaticResource GroupRule}"/>
 
                 <!-- ───────── 便笺 ───────── -->

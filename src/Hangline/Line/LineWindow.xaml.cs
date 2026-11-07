@@ -25,13 +25,6 @@ public partial class LineWindow : Window
     // 注意这是鼠标离开的收起延迟，与热区呼出/展开的 dwell 150ms 是两回事，别混。
     private const int RetractDelayMs = 400;
 
-    /// <summary>
-    /// 条子刚展开后的"别急着收起"宽限期（毫秒）。
-    /// 截图后条子是程序自动弹的，这一刻光标还在拖框那里、必然不在条子上；
-    /// 没有这个宽限期，自动收起会在 400ms 后立刻把刚截的图收走。
-    /// </summary>
-    private const int ExpandGraceMs = 1500;
-
     // 夹子占 19..41、绳线在 26..32：给 16..44 一条横贯全宽的“绳子带”，
     // 否则窗口 region 会把绳子和夹子裁掉，绳子只在相框后面露一截。
     private const double RopeBandTop = 16;
@@ -804,7 +797,7 @@ public partial class LineWindow : Window
     /// 常驻光标轮询：条子展开期间一直盯着光标位置。
     /// 光标不在条子上 → 排一次 400ms 后收起；光标回到条子上 → 立刻取消。
     ///
-    /// 关键：条子刚展开时给一个宽限期（ExpandGraceMs）。
+    /// 关键：条子刚展开时给一个宽限期（长度来自设置 PegOptions.DwellMs，默认 1.5 秒）。
     /// 截图完成后条子是程序自动弹出来的，此时光标必然不在条子上（用户还在拖框），
     /// 没有宽限期就会 400ms 后立刻被收回，用户根本看不到刚截的图。
     /// </summary>
@@ -817,7 +810,9 @@ public partial class LineWindow : Window
         }
 
         // 刚展开的宽限期内不判收起，让用户有时间看到条子并把光标移进来。
-        if (Environment.TickCount64 - _openedAtTick < ExpandGraceMs) return;
+        // 宽限期长度来自设置（PegOptions.DwellMs）；_options 是构造时快照，
+        // 改动设置后由 ScreenManager 重建窗口带入新值，故这里直接读即可。
+        if (Environment.TickCount64 - _openedAtTick < _options.DwellMs) return;
 
         if (IsCursorInsideLine())
         {
