@@ -388,8 +388,17 @@ public partial class App : Application
             }
             else
             {
-                // 落库 + 按设置决定弹不弹；抽成方法让这条契约能脱离覆盖层单独验证。
-                AcceptCapture(shot);
+                // v0.3.2：截图后先进编辑悬浮窗（默认右下角），确认才落库。
+                var edited = new Sillshot.Editor.EditorOverlay(shot).ShowForEdit();
+                if (edited is null)
+                {
+                    Log.Info("截图编辑取消");
+                }
+                else
+                {
+                    // 落库 + 按设置决定弹不弹；抽成方法让这条契约能脱离覆盖层单独验证。
+                    AcceptCapture(edited);
+                }
             }
         }
         catch (Exception ex)

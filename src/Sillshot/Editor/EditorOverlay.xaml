@@ -1,0 +1,51 @@
+<Window x:Class="Sillshot.Editor.EditorOverlay"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="编辑截图"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="#FF1E1E24"
+        WindowStartupLocation="Manual"
+        ResizeMode="NoResize"
+        Topmost="True"
+        ShowInTaskbar="False"
+        BorderBrush="#33FFFFFF"
+        BorderThickness="1">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 预览区：截图 + 标注层叠在一起 -->
+        <Border Grid.Row="0" Background="#FF141419" Padding="8">
+            <Grid x:Name="CanvasHost" ClipToBounds="True">
+                <Image x:Name="Preview" Stretch="Uniform"/>
+                <Canvas x:Name="InkLayer" Background="Transparent"/>
+            </Grid>
+        </Border>
+
+        <!-- 工具条：空白处可拖动整个窗口 -->
+        <Border Grid.Row="1" Background="#FF26262E" Padding="10,8"
+                MouseLeftButtonDown="OnToolbarDrag">
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="ToolRect" Content="矩形" Padding="10,4" Margin="0,0,4,0" Click="OnToolRect"/>
+                <Button x:Name="ToolArrow" Content="箭头" Padding="10,4" Margin="0,0,4,0" Click="OnToolArrow"/>
+                <Button x:Name="ToolPen" Content="画笔" Padding="10,4" Margin="0,0,4,0" Click="OnToolPen"/>
+                <Button x:Name="ToolMosaic" Content="马赛克" Padding="10,4" Margin="0,0,4,0" Click="OnToolMosaic"/>
+                <Button x:Name="ToolText" Content="文字" Padding="10,4" Margin="0,0,4,0" Click="OnToolText"/>
+                <Separator Margin="0,0,4,0"/>
+                <Button x:Name="BtnUndo" Content="撤销" Padding="10,4" Margin="0,0,4,0" Click="OnUndo"/>
+                <Button x:Name="BtnRedo" Content="重做" Padding="10,4" Margin="0,0,4,0" Click="OnRedo"/>
+                <Button x:Name="BtnOcr" Content="识别文字" Padding="10,4" Margin="0,0,4,0" Click="OnOcr"/>
+                <Separator Margin="0,0,4,0"/>
+                <Button x:Name="BtnCancel" Content="取消" Padding="12,4" Margin="0,0,4,0" Click="OnCancel"/>
+                <Button x:Name="BtnOk" Content="确认" Padding="12,4" Click="OnConfirm"/>
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="Status" Grid.Row="1" Foreground="#FF9A9AA8" FontSize="11"
+                   HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                   Margin="0,0,14,6" IsHitTestVisible="False"/>
+    </Grid>
+</Window>
