@@ -74,20 +74,63 @@ public sealed class RectAnnotation : Annotation
     }
 }
 
-/// <summary>箭头：从起点指向终点，头部三角形用 Core 的纯几何算。</summary>
+/// <summary>
+/// 箭头：从起点指向终点，头型由 Core 的 <see cref="ArrowheadGeometry"/> 算（v0.4.1 Task 11）。
+///
+/// 支持 6 种头型（其余枚举占位退化成三角）与 3 种线型。
+/// 线型只作用于**主轴**：头本身永远实线（照 Snow Shot——虚线的头看起来像掉漆）。
+///
+/// ⚠ **与 v0.3.2 的外观差异（刻意修正，不是回退）**：主轴终点退到「肩点」
+/// `to - dir*minSize`，不再画到尖端。老实现把线一直画到尖端，短线宽 3 的线会从
+/// 三角头里穿出去一小截，在空心三角上尤其明显（能看到线在头的内部）。
+/// 默认参数下的缩短量 = 头长（三角类默认 16px），见报告里的实测值。
+/// </summary>
 public sealed class ArrowAnnotation : Annotation
 {
     private readonly Point _from;
     private readonly Point _to;
     private readonly Color _color;
+    private readonly ArrowheadKind _head;
+    private readonly StrokeStyle _style;
 
-    public ArrowAnnotation(Point from, Point to, Color color)
+    /// <summary>
+    /// 头型默认尺寸（像素）。**16 = 既有硬编码值**（`headLength: 16`），
+    /// 同时也正好是 <c>BaseSize(25) * 0.64</c>，所以新路径的默认头长与老路径一致。
+    /// </summary>
+    private const double HeadSize = 16;
+
+    /// <summary>
+    /// 既有的三参调用保持可用：头型默认三角、线型默认实线。
+    /// 也就是说**既有调用点的外观只受「主轴缩到肩点」这一处影响**。
+    /// </summary>
+    public ArrowAnnotation(
+        Point from, Point to, Color color,
+        ArrowheadKind head = ArrowheadKind.Arrow,
+        StrokeStyle style = StrokeStyle.Solid)
     {
         _from = from;
         _to = to;
         _color = color;
+        _head = head;
+        _style = style;
     }
 
+    /// <summary>当前头型（供验证读取）。</summary>
+    public ArrowheadKind Head => _head;
+
+    /// <summary>当前线型（供验证读取）。</summary>
+    public StrokeStyle Style => _style;
+
+    /// <summary>
+    /// 覆盖矩形 = **两端点的包围盒**（与 v0.3.2 逐字一致）。
+    ///
+    /// ⚠ 刻意**不**外扩到头型尺寸。曾经试过「外扩一个头长以覆盖头」，
+    /// 但那会让一个 0 长度的单击得到 32×32 的 Bounds，于是
+    /// <c>PushIfMeaningful</c> 的「宽高 &lt; 3 就丢弃」判据失效——
+    /// 点一下鼠标就会留下一个退化成点的箭头。这是真实的行为回归，
+    /// 所以 Bounds 保持既有语义。代价：头的两侧最多超出 Bounds 一个半头宽，
+    /// 只影响 Bounds 的展示范围，不影响绘制（绘制按真实几何走）。
+    /// </summary>
     public override Rect Bounds
     {
         get
@@ -101,47 +144,217 @@ public sealed class ArrowAnnotation : Annotation
 
     public override void Render(Canvas layer, double ox, double oy, double s)
     {
-        var head = ArrowGeometry.Head(_from.X, _from.Y, _to.X, _to.Y,
-            headLength: 16, headAngleDeg: 28);
+        // 未布局 / 截图异常时 s 可能是 NaN / 0 / 负数：算下去会造出 NaN 尺寸的图形。
+        if (!(s > 0)) return;
 
-        var line = new Line
-        {
-            X1 = ox + _from.X * s, Y1 = oy + _from.Y * s,
-            X2 = ox + _to.X * s, Y2 = oy + _to.Y * s,
-            Stroke = BrushOf(_color),
-            StrokeThickness = Math.Max(1.5, 3 * s),
-            IsHitTestVisible = false,
-        };
-        layer.Children.Add(line);
+        var shape = ArrowheadGeometry.Head(
+            _from.X, _from.Y, _to.X, _to.Y, _head, HeadSize);
 
-        var poly = new Polygon { Fill = BrushOf(_color), IsHitTestVisible = false };
-        foreach (var (px, py) in new[]
-                 {
-                     (head.TipX, head.TipY),
-                     (head.Base1X, head.Base1Y),
-                     (head.Base2X, head.Base2Y),
-                 })
+        // 主轴线：终点退到肩点（见类注释）。缩到 0 长时 Line 会退化成一个点，
+        // WPF 能画（不会抛），但看起来像一坨色块，所以干脆不画。
+        var shoulder = ShoulderOf(shape);
+        if (shoulder is not null && !PointsCoincide(_from, shoulder.Value))
         {
-            poly.Points.Add(new Point(ox + px * s, oy + py * s));
+            var line = new Line
+            {
+                X1 = ox + _from.X * s, Y1 = oy + _from.Y * s,
+                X2 = ox + shoulder.Value.X * s, Y2 = oy + shoulder.Value.Y * s,
+                Stroke = BrushOf(_color),
+                StrokeThickness = Math.Max(1.5, 3 * s),
+                IsHitTestVisible = false,
+            };
+            ApplyDash(line, s);
+            layer.Children.Add(line);
         }
-        layer.Children.Add(poly);
+
+        AddHead(layer, ox, oy, s, shape);
     }
 
     public override void Draw(DrawingContext dc, Rect imageBounds)
     {
-        dc.DrawLine(new Pen(BrushOf(_color), 3), _from, _to);
+        var shape = ArrowheadGeometry.Head(
+            _from.X, _from.Y, _to.X, _to.Y, _head, HeadSize);
 
-        var head = ArrowGeometry.Head(_from.X, _from.Y, _to.X, _to.Y,
-            headLength: 16, headAngleDeg: 28);
+        var shoulder = ShoulderOf(shape);
+        if (shoulder is not null && !PointsCoincide(_from, shoulder.Value))
+        {
+            var pen = new Pen(BrushOf(_color), 3);
+            var pattern = StrokeDash.Pattern(_style);
+            if (pattern is not null)
+            {
+                // 画笔烘焙到原图像素，虚线节奏用**原图像素**的绝对长度，
+                // 不随缩放变化（预览里的 DashStyle 会乘 StrokeThickness，见 ApplyDash）。
+                pen.DashStyle = new DashStyle(pattern, 0);
+            }
+            dc.DrawLine(pen, _from, new Point(shoulder.Value.X, shoulder.Value.Y));
+        }
+
+        DrawHead(dc, shape);
+    }
+
+    /// <summary>
+    /// 主轴的终点：「肩点」。取头型 Points 里**沿主轴回退最远**的那个非尖端顶点？
+    /// 不行——横杠的两个端点在轴上是零回退。所以这里直接按 Core 的同一公式重算：
+    /// 肩点 = 终点 - dir * minSize。
+    ///
+    /// 为什么要重算而不是让 Core 多返回一个字段：肩点是**主轴**的端点，
+    /// 头型几何（三角/横杠/菱形/圆）并不都需要它；把它塞进 <see cref="ArrowheadShape"/>
+    /// 会让"头型描述"混入"轴线裁剪"这个渲染决策。代价是这里算一次 sqrt。
+    ///
+    /// 返回 null = 头型没有可让位的主轴（<see cref="ArrowheadKind.None"/> 时不裁剪，
+    /// 因为根本没有头吃掉那段线）。
+    /// </summary>
+    private (double X, double Y)? ShoulderOf(ArrowheadShape shape)
+    {
+        // None（以及占位头型被归一化后的情况）由 Core 的 Normalize 决定；
+        // 这里判"是否真的是 None"用 Points 为空的非圆形头型来兜底不成立，
+        // 所以直接读归一化结果。
+        if (ArrowheadGeometry.Normalize(_head) == ArrowheadKind.None) return null;
+
+        var dx = _to.X - _from.X;
+        var dy = _to.Y - _from.Y;
+        var len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1e-9 || !double.IsFinite(len)) return (_to.X, _to.Y);
+
+        // 与 Core 完全同一套夹取：三角/横杠/圆是 len*0.5，菱形是 len*0.25。
+        var maxSize = len * (ArrowheadGeometry.Normalize(_head) == ArrowheadKind.Diamond
+            ? 0.25
+            : 0.5);
+        var minSize = Math.Min(HeadSize, maxSize);
+
+        return (_to.X - dx / len * minSize, _to.Y - dy / len * minSize);
+    }
+
+    private static bool PointsCoincide(Point a, (double X, double Y) b) =>
+        Math.Abs(a.X - b.X) < 1e-9 && Math.Abs(a.Y - b.Y) < 1e-9;
+
+    /// <summary>
+    /// 预览里把线型设成 <c>DashStyle</c>。
+    ///
+    /// ⚠ WPF 的 <c>DashStyle.Dashes</c> 单位是 **StrokeThickness 的倍数**，
+    /// 而烘焙时 <c>DrawingContext</c> 也是同一规则。两边都用同一份
+    /// <see cref="StrokeDash.Pattern"/>，所以节奏一致。
+    /// 预览的线宽是 <c>Math.Max(1.5, 3*s)</c>，缩放小的时候节奏会被压扁——
+    /// 这是 WPF 的既定行为，烘焙用的是固定 3 宽，所以放大图上会略有出入（可接受）。
+    /// </summary>
+    private void ApplyDash(Shape line, double s)
+    {
+        var pattern = StrokeDash.Pattern(_style);
+        if (pattern is null) return;
+
+        // 把绝对像素换算成"线宽倍数"，让预览的节奏接近烘焙。
+        var thickness = Math.Max(1.5, 3 * s);
+        var dashes = new DoubleCollection(pattern.Length);
+        foreach (var d in pattern) dashes.Add(d / thickness);
+        line.StrokeDashArray = dashes;
+    }
+
+    /// <summary>预览：按头型画多边形 / 折线 / 圆（带缩放到画布坐标）。</summary>
+    private void AddHead(Canvas layer, double ox, double oy, double s, ArrowheadShape shape)
+    {
+        if (shape.IsCircle)
+        {
+            // 圆以终点为心、直径 = CircleDiameter。退化（直径 ≤ 0）时不画。
+            if (!(shape.CircleDiameter > 0)) return;
+            var d = shape.CircleDiameter * s;
+            var ellipse = new Ellipse
+            {
+                Width = d,
+                Height = d,
+                Fill = BrushOf(_color),
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(ellipse, ox + _to.X * s - d / 2);
+            Canvas.SetTop(ellipse, oy + _to.Y * s - d / 2);
+            layer.Children.Add(ellipse);
+            return;
+        }
+
+        if (shape.Points.Count == 0) return;
+
+        var brush = BrushOf(_color);
+        var thickness = Math.Max(1.5, 3 * s);
+
+        if (shape.Points.Count == 2)
+        {
+            // 只有 Bar（横杠）走到这里：一条线，不填色。
+            var line = new Line
+            {
+                X1 = ox + shape.Points[0].X * s, Y1 = oy + shape.Points[0].Y * s,
+                X2 = ox + shape.Points[1].X * s, Y2 = oy + shape.Points[1].Y * s,
+                Stroke = brush,
+                StrokeThickness = thickness,
+                IsHitTestVisible = false,
+            };
+            layer.Children.Add(line);
+            return;
+        }
+
+        var poly = new Polygon { IsHitTestVisible = false };
+        foreach (var p in shape.Points)
+        {
+            poly.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
+        }
+
+        if (shape.Filled)
+        {
+            poly.Fill = brush;
+        }
+        else
+        {
+            // 空心三角：描边不填充。Fill 必须显式为 null，否则 WPF 用默认值（透明）。
+            poly.Fill = null;
+            poly.Stroke = brush;
+            poly.StrokeThickness = thickness;
+            poly.StrokeLineJoin = PenLineJoin.Round;
+        }
+        layer.Children.Add(poly);
+    }
+
+    /// <summary>烘焙：按头型画多边形 / 线段 / 椭圆（原图像素坐标）。</summary>
+    private void DrawHead(DrawingContext dc, ArrowheadShape shape)
+    {
+        var brush = BrushOf(_color);
+        const double Thickness = 3;
+
+        if (shape.IsCircle)
+        {
+            if (!(shape.CircleDiameter > 0)) return;
+            var radius = shape.CircleDiameter / 2;
+            dc.DrawEllipse(brush, null,
+                new Point(_to.X, _to.Y), radius, radius);
+            return;
+        }
+
+        if (shape.Points.Count == 0) return;
+
+        if (shape.Points.Count == 2)
+        {
+            // Bar：一条横线（不填充）。
+            dc.DrawLine(new Pen(brush, Thickness),
+                new Point(shape.Points[0].X, shape.Points[0].Y),
+                new Point(shape.Points[1].X, shape.Points[1].Y));
+            return;
+        }
+
+        // 多边形 / 折线用 StreamGeometry：一次填充、一次描边，比逐个 DrawLine 省。
         var geo = new StreamGeometry();
         using (var ctx = geo.Open())
         {
-            ctx.BeginFigure(new Point(head.TipX, head.TipY), true, true);
-            ctx.LineTo(new Point(head.Base1X, head.Base1Y), true, false);
-            ctx.LineTo(new Point(head.Base2X, head.Base2Y), true, false);
+            var first = shape.Points[0];
+            ctx.BeginFigure(new Point(first.X, first.Y), shape.Filled, true);
+            for (var i = 1; i < shape.Points.Count; i++)
+            {
+                var p = shape.Points[i];
+                ctx.LineTo(new Point(p.X, p.Y), true, false);
+            }
         }
         geo.Freeze();
-        dc.DrawGeometry(BrushOf(_color), null, geo);
+
+        dc.DrawGeometry(
+            shape.Filled ? brush : null,
+            shape.Filled ? null : new Pen(brush, Thickness),
+            geo);
     }
 }
 
