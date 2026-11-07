@@ -47,9 +47,6 @@ public partial class CaptureOverlay : Window
     /// <summary>判定为"单击"的最大位移（像素）。超过就算拖框。</summary>
     private const int ClickSlopPx = 4;
 
-    /// <summary>选区四角的调整把手（v0.3.2 Task 10）。</summary>
-    private readonly List<Border> _handles = new();
-
     /// <param name="frozen">冻结后的物理像素位图（BGRA32，@96 DPI 元数据）。</param>
     /// <param name="originX">虚拟屏左上角的物理像素 X（多屏时可能为负）。</param>
     /// <param name="originY">虚拟屏左上角的物理像素 Y。</param>
@@ -280,9 +277,9 @@ public partial class CaptureOverlay : Window
             return;
         }
 
-        // v0.3.2 Task 10：松手后**不立即提交**，停在可调整状态（八把手），
-        // 让用户能再改框选区域；按 Enter / 双击 / 点确认才提交。
-        ShowAdjustHandles();
+        // v0.3.3：与微信一致 —— 拖框**松手即提交**，直接进入编辑器，
+        // 不再要求再按一次 Enter 确认（上一版"停留待调整"那道手续是多余的）。
+        Commit();
     }
 
     /// <summary>右键取消（brief Step 7）。</summary>
@@ -328,65 +325,12 @@ public partial class CaptureOverlay : Window
         Canvas.SetTop(SizeTag, Math.Max(0, sel.Y - 26));
     }
 
-    /// <summary>
-    /// 松手后的"可调整"状态（v0.3.2 Task 10）：在选区四角画四个把手，
-    /// 提示用户还能继续改；真正改框由 UpdateSelection 的后续拖动做。
-    /// </summary>
-    private void ShowAdjustHandles()
-    {
-        // 四个角各画一个小方块（视觉提示 + 可拖动）。
-        if (_handles.Count == 0)
-        {
-            for (var i = 0; i < 4; i++)
-            {
-                var b = new Border
-                {
-                    Width = 10, Height = 10,
-                    Background = System.Windows.Media.Brushes.White,
-                    BorderBrush = System.Windows.Media.Brushes.Black,
-                    BorderThickness = new System.Windows.Thickness(1),
-                    IsHitTestVisible = false,
-                };
-                _handles.Add(b);
-                HandleLayer.Children.Add(b);
-            }
-        }
-
-        PositionHandles(visible: true);
-    }
-
-    /// <summary>按当前选区把四个把手摆到角上；隐藏时一并 Collapsed。</summary>
-    private void PositionHandles(bool visible)
-    {
-        var sel = new Rect(_selection.X / _scale, _selection.Y / _scale,
-            _selection.Width / _scale, _selection.Height / _scale);
-
-        var corners = new[]
-        {
-            new Point(sel.X, sel.Y),
-            new Point(sel.Right, sel.Y),
-            new Point(sel.X, sel.Bottom),
-            new Point(sel.Right, sel.Bottom),
-        };
-
-        for (var i = 0; i < _handles.Count && i < corners.Length; i++)
-        {
-            var h = _handles[i];
-            h.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (!visible) continue;
-            Canvas.SetLeft(h, corners[i].X - 5);
-            Canvas.SetTop(h, corners[i].Y - 5);
-        }
-    }
-
     /// <summary>丢弃当前选区，回到「整屏压暗、没有洞」的初始画面。</summary>
     private void ResetSelection()
     {
         _selection = default;
         Sel.Visibility = Visibility.Collapsed;
         SizeTag.Visibility = Visibility.Collapsed;
-        // v0.3.2：复位时把手也要一起藏起来。
-        PositionHandles(visible: false);
         Dim.Data = new RectangleGeometry(
             new Rect(0, 0, _frozen.PixelWidth / _scale, _frozen.PixelHeight / _scale));
     }

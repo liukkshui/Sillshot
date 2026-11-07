@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Sillshot</AssemblyName>
     <RootNamespace>Sillshot</RootNamespace>
-    <Version>0.3.3</Version>
+    <Version>0.3.4</Version>
     <!-- exe 閺傚洣娆㈤張顒冮煩閵嗕椒鎹㈤崝锛勵吀閻炲棗娅掗妴浣圭垼妫版ɑ鐖柈鐣屾暏鏉╂瑤绔撮弸姘禈閺嶅洢鈧?-->
     <ApplicationIcon>Assets\Sillshot.ico</ApplicationIcon>
     <!-- WFO0003閿涙瓙inForms 閸掑棙鐎介崳銊ョ紦鐠侇喗濡?DPI 閹扮喓鐓℃禒?app.manifest 閹割亜鍩?         Application.SetHighDpiMode閵嗗倹婀版惔鏃傛暏閺?WPF閿涘湹inForms 娴犲懐鏁ゆ禍搴㈠閻╂﹢鈧氨鐓￠崶鐐垼閿涘绱?         PerMonitorV2 韫囧懘銆忛悽杈ㄧ閸楁洖锛愰弰搴礉鐠囥儱缂撶拋顔荤瑝闁倻鏁ら妴?-->
@@ -27,5 +27,6 @@
     <ProjectReference Include="..\Sillshot.Core\Sillshot.Core.csproj" />
   </ItemGroup>
 </Project>
+
 
 
