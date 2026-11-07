@@ -24,6 +24,12 @@ public sealed record PegOptions
     public bool Bold { get; init; }
     public bool Italic { get; init; }
 
+    /// <summary>
+    /// 条子弹出后的停留时间（毫秒）。LineWindow 用它当"别急着收起"的宽限期，
+    /// 由设置里的秒数经 <see cref="DwellTime.DwellMs"/> 换算并夹紧。
+    /// </summary>
+    public int DwellMs { get; init; } = DwellTime.DwellMs(DwellTime.DefaultSeconds);
+
     public static PegOptions Default { get; } = new();
 
     /// <summary>
@@ -40,5 +46,7 @@ public sealed record PegOptions
         FontSize = PegLayout.NoteFontSize(settings.NoteFontSize),
         Bold = settings.NoteBold,
         Italic = settings.NoteItalic,
+        // 停留时间：秒进、毫秒出，夹紧规则只在 DwellTime 里有一份。
+        DwellMs = DwellTime.DwellMs(settings.LineDwellSeconds),
     };
 }

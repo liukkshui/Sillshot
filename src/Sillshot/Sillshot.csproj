@@ -10,7 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Sillshot</AssemblyName>
     <RootNamespace>Sillshot</RootNamespace>
-    <Version>3.0.0</Version>
+    <Version>0.3.1</Version>
     <!-- exe 文件本身、任务管理器、标题栏都用这一枚图标。 -->
     <ApplicationIcon>Assets\Sillshot.ico</ApplicationIcon>
     <!-- WFO0003：WinForms 分析器建议把 DPI 感知从 app.manifest 挪到

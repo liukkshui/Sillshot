@@ -57,10 +57,15 @@ public partial class SettingsWindow : Window
         CaptureKey.Text = settings.HotkeyCapture;
         ToggleKey.Text = settings.HotkeyToggleLine;
 
-        // ---- 启动 / 行为 ----
+        // ---- 行为 ----
         LaunchAtLogin.IsChecked = settings.LaunchAtLogin;
         AutoShowShot.IsChecked = settings.AutoShowOnScreenshot;
         AutoShowCopy.IsChecked = settings.AutoShowOnCopy;
+
+        // 弹出停留时间：Slider 自己会把越界初值夹回 0.5~10，与 DwellTime.ClampSeconds 一致。
+        DwellSlider.Value = DwellTime.ClampSeconds(settings.LineDwellSeconds);
+        DwellSlider.ValueChanged += (_, _) => UpdateDwellLabel();
+        UpdateDwellLabel();
 
         // ---- 队列 ----
         MaxShots.Value = settings.MaxShots;
@@ -133,6 +138,21 @@ public partial class SettingsWindow : Window
         HeightLimitLabel.Text = $"图片最大高度：{percent}%（≈{PegLayout.MaxFrameHeight(percent):0} DIP）";
     }
 
+    /// <summary>弹出停留时间的标签：秒 + 换算后的毫秒，与引擎实际用的值一致。</summary>
+    private void UpdateDwellLabel()
+    {
+        var seconds = DwellTime.ClampSeconds(DwellSlider.Value);
+        // 毫秒数直接取自同一个纯函数，标签就不会和 LineWindow 的宽限期对不上。
+        DwellLabel.Text = $"弹出停留时间：{seconds:0.0} 秒（{DwellTime.DwellMs(seconds)} ms）";
+    }
+
+    /// <summary>
+    /// 一键恢复默认：只把滑块拨回默认值，**不自动保存**（保持"改完要点保存"的一致流程，
+    /// 避免绕过 OnSave 里的热键/注册表校验与回滚）。
+    /// </summary>
+    private void OnResetDwell(object sender, RoutedEventArgs e) =>
+        DwellSlider.Value = DwellTime.DefaultSeconds;
+
     private void UpdateLineColorHint()
     {
         var index = Math.Clamp(LineColor.SelectedIndex, 0, Hints.Length - 1);
@@ -188,7 +208,9 @@ public partial class SettingsWindow : Window
         NoteFontSize = PegLayout.NoteFontSize((int)NoteFontSize.Value),
         NoteBold = NoteBoldBox.IsChecked == true,
         NoteItalic = NoteItalicBox.IsChecked == true,
-        LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)]
+        LineColorMode = Modes[Math.Clamp(LineColor.SelectedIndex, 0, Modes.Length - 1)],
+        // 停留时间从滑块读：夹紧后再存，手改 JSON 写成越界值也不会落盘成怪数。
+        LineDwellSeconds = DwellTime.ClampSeconds(DwellSlider.Value),
     };
 
     private void OnSave(object sender, RoutedEventArgs e)

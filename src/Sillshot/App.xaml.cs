@@ -319,6 +319,8 @@ public partial class App : Application
         before.NoteFontSize != after.NoteFontSize ||
         before.NoteBold != after.NoteBold ||
         before.NoteItalic != after.NoteItalic ||
+        // 停留时间也是构造时快照进 LineWindow 的（_options.DwellMs），改了不重建就不生效。
+        DwellTime.DwellMs(before.LineDwellSeconds) != DwellTime.DwellMs(after.LineDwellSeconds) ||
         !string.Equals(before.NoteFontFamily, after.NoteFontFamily, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>

@@ -43,6 +43,15 @@ public sealed class AppSettings
     /// <c>dark</c>=固定暗色；<c>grey</c>=固定中性灰（双色描边，深浅背景都看得清）。
     /// </summary>
     public string LineColorMode { get; set; } = LineColorModeValue.Auto;
+
+    // --- v0.3.1 ---
+
+    /// <summary>
+    /// 晾衣绳弹出后的「停留时间」（秒）：这段时间内即使光标不在绳上也不会收起，
+    /// 留出看见刚截的图/刚复制文本的时间。读取后经 <see cref="DwellTime.ClampSeconds"/> 夹紧。
+    /// 旧 settings.json 缺这一项时读成默认 1.5 秒。
+    /// </summary>
+    public double LineDwellSeconds { get; set; } = DwellTime.DefaultSeconds;
 }
 
 /// <summary>配色模式的取值与解析（字符串进 JSON，这里集中管，免得各处散落魔法值）。</summary>
