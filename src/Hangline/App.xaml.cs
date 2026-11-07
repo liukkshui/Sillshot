@@ -384,7 +384,9 @@ public partial class App : Application
             var rectPx = overlay.ShowDialogAndSelect();
             if (rectPx is null)
             {
+                // 用户没框选就退出了：这一条也必须恢复条子，否则截图期间藏起来的条子会永远消失。
                 Log.Info("长截图取消（未框选）");
+                RestoreAfterScrollCapture(hidden);
                 return;
             }
 
@@ -400,25 +402,44 @@ public partial class App : Application
             {
                 Log.Error("长截图选区跨越了不同缩放的显示器");
                 MessageBox.Show("长截图需要在单块屏幕内", "晾图", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RestoreAfterScrollCapture(hidden);
                 return;
             }
 
+            // v0.4.0：长截图是**异步**流程——Start 铺开覆盖层、启动抓帧定时器就返回，
+            // 成品图要等用户按 Enter 才经 onShot 回来。所以条子/热区的恢复必须挂在这两条
+            // 出口上，**不能**在 finally 里立刻恢复：那样 Topmost 的条子会压在还开着的
+            // 覆盖层上面，挡住用户框选与滚动。
             _scrollCapture ??= new ScrollCaptureController();
-            _scrollCapture.Start(rectPx.Value, scale2, AcceptCapture);
+            _scrollCapture.Start(
+                rectPx.Value,
+                scale2,
+                shot =>
+                {
+                    AcceptCapture(shot);
+                    RestoreAfterScrollCapture(hidden);
+                },
+                () => RestoreAfterScrollCapture(hidden));
         }
         catch (Exception ex)
         {
             Log.Error("长截图取选区失败", ex);
+            RestoreAfterScrollCapture(hidden);
         }
-        finally
+    }
+
+    /// <summary>
+    /// 长截图结束（出图或取消）后恢复条子与热区。幂等：多个出口重复调用无副作用。
+    /// </summary>
+    private void RestoreAfterScrollCapture(List<LineWindow> hidden)
+    {
+        _capturing = false;
+        _screens?.ResumeAfterCapture();
+        foreach (var line in hidden)
         {
-            _capturing = false;
-            _screens?.ResumeAfterCapture();
-            foreach (var line in hidden)
-            {
-                if (!line.IsClosed) line.Show();
-            }
+            if (!line.IsClosed) line.Show();
         }
+        hidden.Clear();
     }
 
     /// <summary>热键 1 / 托盘「截图」：冻结整块虚拟屏，弹覆盖层让用户框选，拿到裁剪结果后挂到绳子上。</summary>

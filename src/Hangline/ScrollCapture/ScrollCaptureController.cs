@@ -24,6 +24,9 @@ public sealed class ScrollCaptureController
 
     private Action<System.Windows.Media.Imaging.BitmapSource>? _onShot;
 
+    /// <summary>取消/中止出口：用户按 Esc、或流程异常中止时调用，调用方据此恢复条子。</summary>
+    private Action? _onCancel;
+
     public ScrollCaptureController()
     {
         _overlay.Confirmed += OnConfirmed;
@@ -32,19 +35,30 @@ public sealed class ScrollCaptureController
     }
 
     /// <summary>
-    /// 在选区（物理像素）上开始长截图。<paramref name="onShot"/> 在用户按 Enter 后拿到成品图。
+    /// 在选区（物理像素）上开始长截图。
+    ///
+    /// 这是一个**异步**流程：本方法铺开覆盖层、启动抓帧定时器后就返回，
+    /// 成品图在用户按 Enter 之后经 <paramref name="onShot"/> 回来。
+    /// 用户按 Esc、或流程因异常中止时，<paramref name="onCancel"/> 被调用。
+    /// 两条出口**必有一个**会被触发，调用方据此恢复条子与热区。
     /// </summary>
-    public void Start(Int32Rect rectPx, double scale, Action<System.Windows.Media.Imaging.BitmapSource> onShot)
+    public void Start(
+        Int32Rect rectPx,
+        double scale,
+        Action<System.Windows.Media.Imaging.BitmapSource> onShot,
+        Action? onCancel = null)
     {
         StopInternal();
 
         if (rectPx.Width < 32 || rectPx.Height < 32)
         {
             Log.Info($"长截图选区太小：{rectPx.Width}x{rectPx.Height}");
+            onCancel?.Invoke();
             return;
         }
 
         _onShot = onShot;
+        _onCancel = onCancel;
         _options.MaxCanvasHeight = ScrollGeometry.MaxCanvasHeight(rectPx.Width, _options.MaxCanvasHeight);
 
         try
@@ -128,27 +142,27 @@ public sealed class ScrollCaptureController
 
     private void OnConfirmed()
     {
-        if (_stitcher is null) { StopInternal(); return; }
+        if (_stitcher is null) { StopInternal(invokeCancel: true); return; }
 
         try
         {
             var bmp = _stitcher.ToBitmap();
             var onShot = _onShot;
-            StopInternal();
+            StopInternal(invokeCancel: false);   // 成功出口：不叫 onCancel
             Log.Info($"长截图完成：{bmp.PixelWidth}x{bmp.PixelHeight}");
             onShot?.Invoke(bmp);
         }
         catch (Exception ex)
         {
             Log.Error("生成长图失败", ex);
-            StopInternal();
+            StopInternal(invokeCancel: true);
         }
     }
 
     private void OnCancelled()
     {
         Log.Info("长截图取消");
-        StopInternal();
+        StopInternal(invokeCancel: true);
     }
 
     private void OnAutoRequested()
@@ -157,8 +171,14 @@ public sealed class ScrollCaptureController
         _overlay.UpdateHint("自动滚动尚未启用（本版本请手动滚动）");
     }
 
-    private void StopInternal()
+    /// <summary>
+    /// 收尾。<paramref name="invokeCancel"/> = true 表示这是「取消/中止」出口，
+    /// 要通知调用方恢复条子；成功出口传 false（成品已由 onShot 交付）。
+    /// </summary>
+    private void StopInternal(bool invokeCancel)
     {
+        var onCancel = _onCancel;
+
         _timer?.Stop();
         if (_timer is not null) _timer.Tick -= OnTick;
         _timer = null;
@@ -169,5 +189,11 @@ public sealed class ScrollCaptureController
         _stitcher = null;
         _lastProfile = null;
         _onShot = null;
+        _onCancel = null;
+
+        if (invokeCancel) onCancel?.Invoke();
     }
+
+    /// <summary>无参重载：Start 开头重置用，不触发取消回调。</summary>
+    private void StopInternal() => StopInternal(invokeCancel: false);
 }
