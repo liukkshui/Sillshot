@@ -40,6 +40,12 @@ public partial class CaptureOverlay : Window
     /// </summary>
     private const double MaxSniffAreaRatio = 0.8;
 
+    /// <summary>单次探测的耗时上限（毫秒）：超过就视为「这次探测没用」，当没命中。</summary>
+    private const int ProbeBudgetMs = 12;
+
+    /// <summary>连续多少次超预算就彻底停用嗅探（本次覆盖层生命周期内）。</summary>
+    private const int ProbeSlowLimit = 5;
+
     private readonly BitmapSource _frozen;
     private readonly double _scale;
     private readonly int _originX;
@@ -62,6 +68,12 @@ public partial class CaptureOverlay : Window
 
     /// <summary>上次探测的时间戳（毫秒），用于 50ms 节流。</summary>
     private long _lastProbeTick;
+
+    /// <summary>连续超预算的探测次数；一次正常就清零。</summary>
+    private int _probeSlowCount;
+
+    /// <summary>嗅探是否已在本次覆盖层里停用（宿主太慢时退回纯手拖，见 ProbeSlowLimit）。</summary>
+    private bool _probeDisabled;
 
     /// <summary>本模式只返回选区矩形（物理像素，绝对屏幕坐标），不返回裁剪位图。</summary>
     private bool _selectionOnly;
@@ -295,6 +307,9 @@ public partial class CaptureOverlay : Window
         // 去采纳一块他没确认的区域，所以这种模式下直接跳过探测。
         if (_selectionOnly) return;
 
+        // 已在这个覆盖层里停用：别再拿 UIA 去打慢宿主。
+        if (_probeDisabled) return;
+
         // 节流必须在 Probe 之前：UIA 调用很贵，不能每来一个 MouseMove 都跑。
         var now = Environment.TickCount64;
         if (now - _lastProbeTick < ProbeIntervalMs) return;
@@ -304,7 +319,28 @@ public partial class CaptureOverlay : Window
         var screenX = (int)Math.Round(px.X + _originX);
         var screenY = (int)Math.Round(px.Y + _originY);
 
+        // Probe 是**跨进程同步调用**，50ms 节流只限频率、不改单次耗时：宿主卡死时
+        // FromPoint 可能阻塞数百毫秒，表现为「一移光标就卡」。这里给单次探测记时，
+        // 超预算就丢弃结果（不能改成异步/后台线程：UIA 客户端对象是 apartment-bound 的）。
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var hit = WindowSniffer.Probe(screenX, screenY, Environment.ProcessId);
+        sw.Stop();
+
+        if (sw.ElapsedMilliseconds > ProbeBudgetMs)
+        {
+            // 慢探测的结果可能是「很久以前的坐标对应的控件」，采信它会让黄框乱跳，直接当没命中。
+            // 注意：这里**不**每次超预算都 SetSniffed(null)——那本身又是一次全屏暗幕重绘，
+            // 慢宿主下等于每次移动都重建一次几何。只在真正停用时清一次。
+            if (++_probeSlowCount >= ProbeSlowLimit)
+            {
+                _probeDisabled = true;
+                Log.Debug($"嗅探连续 {ProbeSlowLimit} 次超 {ProbeBudgetMs}ms，已停用本次覆盖层的自动嗅探");
+                SetSniffed(null);
+            }
+            return;
+        }
+        _probeSlowCount = 0;   // 这次正常，清零
+
         if (hit is null)
         {
             SetSniffed(null);
@@ -358,6 +394,11 @@ public partial class CaptureOverlay : Window
     /// <param name="label">标签里的名字，空串时只写尺寸。</param>
     private void SetSniffed(Int32Rect? region, string label = "")
     {
+        // 已经是「没有嗅探框」的状态时直接返回：否则每次鼠标移动都会重建整屏
+        // RectangleGeometry 并赋给 Dim.Data，等于以 ~20Hz 的频率做全屏暗幕重绘（实测悬停桌面时白烧 CPU）。
+        // 注意早退条件必须是「两个都 null」——_sniffed 有值而新 region 为 null 时仍要走完整路径把框清掉。
+        if (region is null && _sniffed is null) return;
+
         _sniffed = region;
 
         if (region is null)
