@@ -34,6 +34,10 @@ public enum EditorTool
     // ---- v0.4.1 擦除族（Task 6）----
     RectEraser,   // 矩形擦除：拖框，框内标注失效
     PenEraser,    // 画笔擦除：涂抹，经过的标注失效
+
+    // ---- v0.4.1 滤镜族（Task 7）----
+    RectFilter,   // 矩形滤镜：拖框，整块施加当前滤镜种类
+    PenFilter,    // 画笔滤镜：涂抹，轨迹上施加当前滤镜种类
 }
 
 /// <summary>
@@ -61,6 +65,7 @@ public partial class EditorOverlay : Window
     private List<Vec2>? _penPoints;
     private List<Vec2>? _mosaicPoints;
     private List<Vec2>? _penEraserPoints;
+    private List<Vec2>? _penFilterPoints;
 
     /// <summary>当前标注颜色（微信式色板）。</summary>
     private Color _color = Color.FromRgb(0xED, 0x4B, 0x4B);
@@ -73,6 +78,19 @@ public partial class EditorOverlay : Window
 
     /// <summary>画笔擦除的笔刷半径（图像像素）。比马赛克略大：擦除要"够得着"标注中心。</summary>
     private const double PenEraserRadius = 18;
+
+    /// <summary>画笔滤镜的笔刷半径（图像像素）。与马赛克同宽，覆盖范围看起来一致。</summary>
+    private const double PenFilterRadius = 14;
+
+    /// <summary>
+    /// 滤镜强度（v0.4.1 Task 7）：**不做 UI，固定 0.6**（简报指定的取舍）。
+    /// 0.6 在六种滤镜上都"看得见效果、又不至于过火"：马赛克块 12 像素、
+    /// 模糊半径 7、亮度提亮 153。
+    /// </summary>
+    private const double FilterStrength = 0.6;
+
+    /// <summary>当前选中的滤镜种类（工具条的「滤镜种类」循环按钮切换）。</summary>
+    private FilterKind _filterKind = FilterKind.Mosaic;
 
     /// <summary>序号徽章的直径（图像像素）。</summary>
     private const double SerialDiameter = 28;
@@ -193,11 +211,62 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolSpotlight, tool == EditorTool.Spotlight);
         SetToolButton(ToolRectEraser, tool == EditorTool.RectEraser);
         SetToolButton(ToolPenEraser, tool == EditorTool.PenEraser);
+        SetToolButton(ToolRectFilter, tool == EditorTool.RectFilter);
+        SetToolButton(ToolPenFilter, tool == EditorTool.PenFilter);
 
-        // 马赛克/画笔擦除用十字光标更好涂；其它用默认箭头。
-        InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser
+        // 马赛克/画笔擦除/画笔滤镜用十字光标更好涂；其它用默认箭头。
+        InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser or EditorTool.PenFilter
             ? Cursors.Cross
             : Cursors.Arrow;
+    }
+
+    /// <summary>滤镜种类循环按钮：点一次换下一个，ToolTip 显示当前种类中文名。</summary>
+    private static readonly FilterKind[] FilterCycle =
+    {
+        FilterKind.Mosaic,
+        FilterKind.GaussianBlur,
+        FilterKind.Grayscale,
+        FilterKind.Invert,
+        FilterKind.Brightness,
+        FilterKind.Emboss,
+    };
+
+    /// <summary>当前选中的滤镜种类（供验证读取）。</summary>
+    public FilterKind CurrentFilterKind => _filterKind;
+
+    /// <summary>占位字形：单字提示当前滤镜种类，避免工具条变宽（文案细节见 ToolTip）。</summary>
+    private static string GlyphOf(FilterKind kind) => kind switch
+    {
+        FilterKind.Mosaic => "马",
+        FilterKind.GaussianBlur => "糊",
+        FilterKind.Grayscale => "灰",
+        FilterKind.Invert => "反",
+        FilterKind.Brightness => "亮",
+        FilterKind.Emboss => "浮",
+        _ => "滤",
+    };
+
+    private void OnCycleFilterKind(object sender, RoutedEventArgs e) => SelectFilterKind(NextFilterKind(_filterKind));
+
+    /// <summary>下一个滤镜种类（纯循环，末尾回到开头）。</summary>
+    internal static FilterKind NextFilterKind(FilterKind current)
+    {
+        var idx = Array.IndexOf(FilterCycle, current);
+        return FilterCycle[(idx + 1) % FilterCycle.Length];
+    }
+
+    private void SelectFilterKind(FilterKind kind)
+    {
+        _filterKind = kind;
+        var name = ImageFilters.DisplayName(kind);
+        BtnFilterKind.Content = GlyphOf(kind);
+        BtnFilterKind.ToolTip = $"滤镜种类：{name}（点击切换）";
+
+        // 画笔模式下高斯模糊会退化为马赛克，提示里说清楚，用户不会以为选错了。
+        if (kind == FilterKind.GaussianBlur)
+        {
+            BtnFilterKind.ToolTip = $"滤镜种类：{name}（点击切换）\n画笔模式下退化为马赛克";
+        }
     }
 
     private static void SetToolButton(Button b, bool active) =>
@@ -219,6 +288,8 @@ public partial class EditorOverlay : Window
     private void OnToolSpotlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Spotlight);
     private void OnToolRectEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.RectEraser);
     private void OnToolPenEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenEraser);
+    private void OnToolRectFilter(object sender, RoutedEventArgs e) => SelectTool(EditorTool.RectFilter);
+    private void OnToolPenFilter(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenFilter);
 
     // ---------------- 颜色选择 ----------------
 
@@ -359,6 +430,11 @@ public partial class EditorOverlay : Window
             var sp = ToSourcePixel(p);
             _penEraserPoints = new List<Vec2> { new(sp.X, sp.Y) };
         }
+        else if (_tool == EditorTool.PenFilter)
+        {
+            var sp = ToSourcePixel(p);
+            _penFilterPoints = new List<Vec2> { new(sp.X, sp.Y) };
+        }
 
         InkLayer.CaptureMouse();
         e.Handled = true;
@@ -390,6 +466,14 @@ public partial class EditorOverlay : Window
             var sp = ToSourcePixel(p);
             _penEraserPoints.Add(new Vec2(sp.X, sp.Y));
             RedrawInk(null, null, null, _penEraserPoints);
+            return;
+        }
+
+        if (_tool == EditorTool.PenFilter && _penFilterPoints is not null)
+        {
+            var sp = ToSourcePixel(p);
+            _penFilterPoints.Add(new Vec2(sp.X, sp.Y));
+            RedrawInk(null, null, null, null, _penFilterPoints);
             return;
         }
 
@@ -477,6 +561,24 @@ public partial class EditorOverlay : Window
                     UpdateUndoButtons();
                 }
                 _penEraserPoints = null;
+                break;
+
+            // ---- v0.4.1 滤镜族（Task 7）----
+            // 滤镜改的是**像素**：松手就整块处理。强度固定 0.6（不做 UI）。
+            case EditorTool.RectFilter:
+                PushIfMeaningful(new RectFilterAnnotation(
+                    RectFrom(startPx, endPx), _filterKind, FilterStrength));
+                break;
+
+            case EditorTool.PenFilter:
+                // 与画笔擦除同理：单点轨迹没有覆盖范围，视为误触丢弃。
+                if (_penFilterPoints is { Count: > 1 })
+                {
+                    _annotations.Push(new PenFilterAnnotation(
+                        _penFilterPoints.ToList(), PenFilterRadius, _filterKind, FilterStrength));
+                    UpdateUndoButtons();
+                }
+                _penFilterPoints = null;
                 break;
         }
 
@@ -587,7 +689,8 @@ public partial class EditorOverlay : Window
         List<Vec2>? tentativePen,
         Point? tentativeEnd,
         List<Vec2>? tentativeMosaic = null,
-        List<Vec2>? tentativePenEraser = null)
+        List<Vec2>? tentativePenEraser = null,
+        List<Vec2>? tentativePenFilter = null)
     {
         var keepTextBoxes = InkLayer.Children.OfType<TextBox>().ToList();
         InkLayer.Children.Clear();
@@ -604,18 +707,23 @@ public partial class EditorOverlay : Window
         // 矩形/箭头的拖动预览
         if (_dragging && tentativeEnd is not null &&
             (_tool == EditorTool.Rect || _tool == EditorTool.Arrow ||
-             _tool == EditorTool.RectEraser))
+             _tool == EditorTool.RectEraser || _tool == EditorTool.RectFilter))
         {
             var rect = RectFrom(_dragStart, tentativeEnd.Value);
-            // 矩形擦除的预览用提示色（不是当前画笔色）：它提示"这块会被擦"，
-            // 与已提交的擦除框保持同一颜色，松手时才不会突然变样。
+            // 矩形擦除/矩形滤镜的预览用各自的提示色（不是当前画笔色）：
+            // 它们提示"这块会被擦 / 会被处理"，与已提交的框保持同一颜色，
+            // 松手时才不会突然变样。
+            var strokeColor = _tool switch
+            {
+                EditorTool.RectEraser => EraserAnnotation.HintColor,
+                EditorTool.RectFilter => FilterAnnotation.HintColor,
+                _ => _color,
+            };
             var preview = new Rectangle
             {
                 Width = rect.Width,
                 Height = rect.Height,
-                Stroke = new SolidColorBrush(_tool == EditorTool.RectEraser
-                    ? EraserAnnotation.HintColor
-                    : _color),
+                Stroke = new SolidColorBrush(strokeColor),
                 StrokeThickness = 1.5,
                 StrokeDashArray = new DoubleCollection { 4, 3 },
                 IsHitTestVisible = false,
@@ -701,6 +809,26 @@ public partial class EditorOverlay : Window
                 Canvas.SetTop(r, imgRect.Y + t.Y * scale);
                 InkLayer.Children.Add(r);
             }
+        }
+
+        // 画笔滤镜预览（v0.4.1 Task 7）：沿轨迹画淡紫宽虚线，表示"这条带会被施加滤镜"。
+        // 用线段而不是块，因为块可能有上千个，逐块建 Rectangle 会拖慢拖动重绘。
+        if (_dragging && _tool == EditorTool.PenFilter && tentativePenFilter is { Count: > 1 })
+        {
+            var poly = new Polyline
+            {
+                Stroke = new SolidColorBrush(FilterAnnotation.HintColor),
+                StrokeThickness = Math.Max(1.5, 2 * PenFilterRadius * scale),
+                StrokeDashArray = new DoubleCollection { 5, 4 },
+                StrokeLineJoin = PenLineJoin.Round,
+                IsHitTestVisible = false,
+            };
+            foreach (var pt in tentativePenFilter)
+            {
+                var c = ToCanvasPoint(pt.X, pt.Y);
+                poly.Points.Add(c);
+            }
+            InkLayer.Children.Add(poly);
         }
     }
 

@@ -52,6 +52,34 @@ public static class AnnotationRenderer
             }
         }
 
+        // 1b) 滤镜族改像素（v0.4.1 Task 7）：与马赛克同在像素阶段，紧跟其后。
+        //
+        //     必须用 **toDraw**（擦除剔除后的列表）而不是 annotations，
+        //     否则被擦掉的滤镜还在改像素——擦除在那块就完全失效了。
+        foreach (var a in toDraw.OfType<RectFilterAnnotation>())
+        {
+            ImageFilters.Apply(
+                pixels, w, h,
+                new Rect2(a.Rect.X, a.Rect.Y, a.Rect.Width, a.Rect.Height),
+                a.Kind, a.Strength);
+        }
+
+        // 画笔滤镜：沿用马赛克的块划分，逐块施加——块就是作用区域。
+        // 一条长轨迹块数可能上千，所以这里用 BrushKind（高斯模糊在画笔模式下退化为
+        // 马赛克，避免每块重复算边界而变慢 + 块间接缝）。
+        foreach (var a in toDraw.OfType<PenFilterAnnotation>())
+        {
+            var brush = MosaicBrush.ComputeTiles(a.Path, a.Radius, a.BlockSize);
+            var kind = ImageFilters.BrushKind(a.Kind);
+            foreach (var t in brush.Tiles)
+            {
+                ImageFilters.Apply(
+                    pixels, w, h,
+                    new Rect2(t.X, t.Y, t.Width, t.Height),
+                    kind, a.Strength);
+            }
+        }
+
         // 2) 改完像素后重新组一张位图，再在上面画矢量标注。
         var mosaicApplied = new WriteableBitmap(
             BitmapSource.Create(w, h, source.DpiX, source.DpiY, PixelFormats.Bgra32, null, pixels, w * 4));
@@ -65,7 +93,8 @@ public static class AnnotationRenderer
             var imageBounds = new Rect(0, 0, w, h);
             foreach (var a in toDraw)
             {
-                if (a is MosaicAnnotation) continue;   // 已经在像素层做过
+                if (a is MosaicAnnotation) continue;      // 已经在像素层做过
+                if (a is FilterAnnotation) continue;     // 滤镜族同理（Task 7）
                 a.Draw(dc, imageBounds);
             }
         }
