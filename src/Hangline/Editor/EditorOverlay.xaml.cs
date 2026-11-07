@@ -59,17 +59,6 @@ public partial class EditorOverlay : Window
     /// <summary>序号徽章的直径（图像像素）。</summary>
     private const double SerialDiameter = 28;
 
-    /// <summary>
-    /// 下一个可用的序号（只增不减）。
-    ///
-    /// 规则见 Ruling R5：**撤销不回退**这个计数器，因为撤销的未必是序号那一步
-    /// （比如最后一步是画笔），减一会让新的序号和既有徽章重号——重号比跳号难解释得多。
-    /// 每次放置时还会把它和「栈内已有徽章的 Max+1」取大，这样即使栈被别处改动
-    /// （重做、容量淘汰）也不会给出比现有徽章更小的号。
-    /// 代价：连点 1/2/3 后撤销两次再点会得 4（跳号但不重号）。
-    /// </summary>
-    private long _nextSerial = 1;
-
     public EditorOverlay(BitmapSource shot)
     {
         InitializeComponent();
@@ -217,7 +206,8 @@ public partial class EditorOverlay : Window
     private (double sx, double sy) ScaleFactors()
     {
         var (imgRect, _) = ImageDisplayRect();
-        if (imgRect.Width <= 0 || imgRect.Height <= 0) return (1, 1);
+        // 图像没显示出来（未布局、尺寸为 0 或 NaN）时不能拿它做除数，否则整条链路都是 NaN。
+        if (!(imgRect.Width > 0) || !(imgRect.Height > 0)) return (1, 1);
         return (_source.PixelWidth / imgRect.Width, _source.PixelHeight / imgRect.Height);
     }
 
@@ -226,7 +216,13 @@ public partial class EditorOverlay : Window
     {
         var hostW = CanvasHost.ActualWidth > 0 ? CanvasHost.ActualWidth : CanvasHost.Width;
         var hostH = CanvasHost.ActualHeight > 0 ? CanvasHost.ActualHeight : CanvasHost.Height;
-        if (hostW <= 0 || hostH <= 0) hostW = Width; hostH = Height;
+        // 注意：这两行必须各自成句。原写法 `if (a || b) x = Width; y = Height;` 缺大括号，
+        // 导致 hostH 被无条件覆盖成 Height（窗口未 Show 时是 NaN），一路把缩放算成 NaN。
+        if (hostW <= 0) hostW = Width;
+        if (hostH <= 0) hostH = Height;
+        // 未 Show 时 Width/Height 可能是 NaN，兜底成 0，否则下面算 Scale 会一路 NaN。
+        if (double.IsNaN(hostW)) hostW = 0;
+        if (double.IsNaN(hostH)) hostH = 0;
 
         var pw = _source.PixelWidth;
         var ph = _source.PixelHeight;
@@ -258,11 +254,7 @@ public partial class EditorOverlay : Window
         // 序号是「单击即放置」，不进拖动分支，也没有拖动预览。
         if (_tool == EditorTool.SerialNumber)
         {
-            var sp = ToSourcePixel(p);
-            _annotations.Push(new SerialNumberAnnotation(
-                NextSerialNumber(), sp.X, sp.Y, BadgeShape.OutlinedCircle, _color, SerialDiameter));
-            UpdateUndoButtons();
-            RedrawInk(null, null);
+            PlaceSerialNumber(p);
             e.Handled = true;
             return;
         }
@@ -363,23 +355,38 @@ public partial class EditorOverlay : Window
     // ---------------- 序号工具 ----------------
 
     /// <summary>
-    /// 取下一个序号：单调计数器与「栈内已有徽章的 Max+1」取大（空栈为 1）。
+    /// 在画布点 <paramref name="canvasPoint"/> 处放一个序号徽章。
     ///
-    /// 见 Ruling R5：撤销回退计数器会让新的序号与既有徽章重号（撤销的未必是序号那一步），
-    /// 所以计数器只增不减；扫栈结果只是下限，防止栈被外部改动后给出更小的号。
-    /// 代价：连点 1/2/3 后撤销两次再点会得 4（跳号但不重号）。
+    /// 位置先换算成原图像素并**裁剪到图像范围内**：Uniform 显示时图片四周有黑边，
+    /// 点在黑边上本来会留下一个完全看不见的越界徽章（M-2），裁掉更符合直觉。
+    /// 压栈走 <see cref="PushIfMeaningful"/>，与其它工具共用"太小就丢弃"的判据。
+    /// </summary>
+    private void PlaceSerialNumber(Point canvasPoint)
+    {
+        var sp = ToSourcePixel(canvasPoint);
+        var x = Math.Min(Math.Max(sp.X, 0), _source.PixelWidth);
+        var y = Math.Min(Math.Max(sp.Y, 0), _source.PixelHeight);
+
+        PushIfMeaningful(new SerialNumberAnnotation(
+            NextSerialNumber(), x, y, BadgeShape.OutlinedCircle, _color, SerialDiameter));
+        RedrawInk(null, null);
+    }
+
+    /// <summary>
+    /// 取下一个序号：把栈内已有徽章的编号收集起来，交给 Core 的纯函数算（Ruling R5b）。
+    ///
+    /// 这里**不维护**跨调用的计数器。撤销掉的号会被重新使用：
+    /// 连点 1/2/3 撤销两次后栈是 [1]，下一步得 2——连续、不重号、无空洞。
+    /// 撤销的若不是序号（栈仍是 [1,2,3]），自然得 4，同样正确。
     /// </summary>
     private long NextSerialNumber()
     {
-        var max = 0L;
+        var numbers = new List<long>();
         foreach (var a in _annotations.Snapshot())
         {
-            if (a is SerialNumberAnnotation sn && sn.Number > max) max = sn.Number;
+            if (a is SerialNumberAnnotation sn) numbers.Add(sn.Number);
         }
-
-        var next = Math.Max(_nextSerial, max + 1);
-        _nextSerial = next + 1;     // 预留下一个，撤销不回退
-        return next;
+        return SerialNumberSequence.Next(numbers);
     }
 
     // ---------------- 文字工具 ----------------
