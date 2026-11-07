@@ -29,6 +29,17 @@ public partial class CaptureOverlay : Window
     /// <summary>判定「单击」的位移阈值（物理像素）：小于它才算单击，否则算拖框。</summary>
     private const int ClickSlopPx = 4;
 
+    /// <summary>
+    /// 嗅探区域占冻结帧面积的上限比例：超过就当没命中。
+    ///
+    /// 为什么需要它（实测）：UIA 的 <c>FromPoint</c> 按 Z 序命中，某些宿主窗口的
+    /// 根 <c>Group</c> 会返回**几乎整屏**的矩形（实测 1920x1020 / 94%）。
+    /// 那种「区域」单击一下等于截整屏 —— 用户本来只是想截某个窗口，结果拿到全屏，
+    /// 体验是负的。宁可当没命中（让他自己拖），也不要给一个看似聪明实则碍事的框。
+    /// 0.8 这个值：正常窗口即便最大化也占不满 80%（任务栏、标题、留白会吃掉一截）。
+    /// </summary>
+    private const double MaxSniffAreaRatio = 0.8;
+
     private readonly BitmapSource _frozen;
     private readonly double _scale;
     private readonly int _originX;
@@ -311,6 +322,15 @@ public partial class CaptureOverlay : Window
         if (!SelectionMath.IsUsable(rel))
         {
             // 被夹成 0 宽/0 高（完全在冻结帧外），当没命中。
+            SetSniffed(null);
+            return;
+        }
+
+        // 面积兜底：命中几乎整屏的容器控件时当没命中（见 MaxSniffAreaRatio 的说明）。
+        var frozenArea = (double)_frozen.PixelWidth * _frozen.PixelHeight;
+        var sniffArea = (double)rel.Width * rel.Height;
+        if (frozenArea > 0 && sniffArea / frozenArea > MaxSniffAreaRatio)
+        {
             SetSniffed(null);
             return;
         }
