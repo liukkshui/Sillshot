@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Sillshot</AssemblyName>
     <RootNamespace>Sillshot</RootNamespace>
-    <Version>0.3.7</Version>
+    <Version>0.3.8</Version>
     <!-- exe 鏂囦欢鏈韩銆佷换鍔＄鐞嗗櫒銆佹爣棰樻爮閮界敤杩欎竴鏋氬浘鏍囥€?-->
     <ApplicationIcon>Assets\Sillshot.ico</ApplicationIcon>
     <!-- WFO0003锛歐inForms 鍒嗘瀽鍣ㄥ缓璁妸 DPI 鎰熺煡浠?app.manifest 鎸埌
@@ -29,6 +29,7 @@
     <ProjectReference Include="..\Sillshot.Core\Sillshot.Core.csproj" />
   </ItemGroup>
 </Project>
+
 
 
 

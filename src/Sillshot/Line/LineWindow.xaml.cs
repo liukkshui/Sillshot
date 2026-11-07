@@ -326,7 +326,12 @@ public partial class LineWindow : Window
         }));
     }
 
-    /// <summary>把 store 的内容同步成 Canvas 上的相框；顺序 = 钉住的在前，各组内新的在前。</summary>
+    /// <summary>
+    /// 把 store 的内容同步成 Canvas 上的相框。
+    ///
+    /// 顺序（v0.3.8 调整）：钉住的在前；组内**更早的在左、更新的在右**。
+    /// 也就是说新内容从右边进来，符合"从左往右读时间"的直觉。
+    /// </summary>
     private void RebuildPegs()
     {
         if (_closed) return;
@@ -334,8 +339,8 @@ public partial class LineWindow : Window
         var ordered = _store.Shots
             .Select((shot, index) => (Shot: shot, Index: index))
             .OrderByDescending(x => x.Shot.Pinned)
-            .ThenByDescending(x => x.Shot.CreatedAt)
-            .ThenByDescending(x => x.Index)          // 同一时刻：store 里靠后的更新
+            .ThenBy(x => x.Shot.CreatedAt)           // v0.3.8：时间升序 —— 早的在左
+            .ThenBy(x => x.Index)                    // 同一时刻：store 里靠前的算更早
             .Select(x => x.Shot)
             .ToList();
 
