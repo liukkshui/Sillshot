@@ -15,9 +15,12 @@ public class StitcherTests
         var b = new byte[w * h * 4];
         for (var y = 0; y < h; y++)
         {
-            var tone = RowTone(startRow + y);
+            // 每行都要有**横向结构**（像真实文字行那样有明暗起伏）。
+            // 只用单一灰度会让分段哈希和像素校验双双退化成「整行均值」，
+            // 测不出真实的匹配行为（真实界面每行都有字形，绝非纯色）。
             for (var x = 0; x < w; x++)
             {
+                var tone = (byte)(RowTone(startRow + y) ^ (byte)((x * 37 + (startRow + y) * 11) % 251));
                 var i = (y * w + x) * 4;
                 b[i] = tone;
                 b[i + 1] = tone;
@@ -28,7 +31,9 @@ public class StitcherTests
         return b;
     }
 
-    /// <summary>行号 → 灰度：乘法哈希，相邻行差别明显、无周期。</summary>
+    /// <summary>某一行、第 x 列像素应有的灰度（画面内容的确定性函数）。</summary>
+    private static byte PixelTone(int contentRow, int x)
+        => (byte)(RowTone(contentRow) ^ (byte)((x * 37 + contentRow * 11) % 251));
     private static byte RowTone(int y)
     {
         unchecked
@@ -88,7 +93,8 @@ public class StitcherTests
 
         for (var y = 0; y < 500; y++)
         {
-            Assert.Equal(RowTone(y), px[(y * w) * 4]);
+            Assert.Equal(PixelTone(y, 0), px[(y * w) * 4]);
+            Assert.Equal(PixelTone(y, w / 2), px[(y * w + w / 2) * 4]);
         }
     }
 

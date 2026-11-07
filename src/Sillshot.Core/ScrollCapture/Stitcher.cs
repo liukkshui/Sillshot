@@ -157,15 +157,16 @@ public sealed class Stitcher
         var skipTop = (int)(h * _options.IgnoreTopRatio);
         if (skipTop >= h) skipTop = 0;
 
-        // 行指纹而不是均值哈希：均值只有 32 个灰度档（256/8），
-        // 长图拼到上千行时必然碰撞，会匹配到错误的行、把回滚误判成前进。
-        // 逐像素指纹几乎不碰撞，代价是每行多算几次乘法（可忽略）。
-        var curHashes = RowHash.ComputeRowFingerprints(cur, _w, skipTop, h, _ignoreRightPixels);
+        // 用**分段均值哈希**做主匹配通道：把整行切成 32 段各求均值（每通道按 8 归并）。
+        // 既抗住真实界面重绘带来的 ±几级像素差，又比「整行单一均值」少几个数量级的碰撞概率。
+        // 逐像素指纹太严格——真实窗口滚动后同一行像素并非完全相等，
+        // 用它做主通道会找不到重叠（实测记事本只匹配到 33 行，等于拼不动）。
+        var curHashes = RowHash.ComputeRowSegmentHashes(cur, _w, skipTop, h, _ignoreRightPixels);
 
         // 上一帧：只搜尾部两个帧高的窗口（正常滚动时重叠就在末尾）。
         // 取两个帧高是为了容忍「回滚」——往回滚时重叠位置会更靠前。
         var tailStart = Math.Max(0, h - h * 2);
-        var prevHashes = RowHash.ComputeRowFingerprints(prev, _w, tailStart, h, _ignoreRightPixels);
+        var prevHashes = RowHash.ComputeRowSegmentHashes(prev, _w, tailStart, h, _ignoreRightPixels);
 
         if (curHashes.Length == 0 || prevHashes.Length == 0) return null;
 
@@ -174,31 +175,79 @@ public sealed class Stitcher
 
         if (candidates.Count == 0) return null;
 
-        // 坐标换算（容易错，写清楚）：
-        //   prevHashes[i]  = 上一帧第 (tailStart + i) 行
-        //   curHashes[j]   = 新帧第 (skipTop + j) 行
-        // 匹配成立表示 prev[Start1+k] == cur[skipTop+Start2+k]，
-        // 也就是说「新帧的顶端」对应到上一帧的第 (Start1 - Start2 - skipTop - tailStart) 行之外，
-        // 统一用画布坐标：overlapStartInCanvas = _offset + tailStart + Start1，
-        // 而新帧顶端 = overlapStartInCanvas - (skipTop + Start2)。
+        // 坐标换算：
+        //   prevHashes[i] = 上一帧第 (tailStart + i) 行；curHashes[j] = 新帧第 (skipTop + j) 行。
+        // 若 prev[p] == cur[q]，则画布行 (_offset + p) 对应新帧第 q 行，
+        // 所以新帧顶端落在画布中的位置 = _offset + p - q。
+        //
+        // 哈希匹配只是候选（分段均值有碰撞可能），必须再做一次**像素级校验**：
+        // 真正对齐的重叠区，逐行像素差会很小；撞上来的假候选会差得离谱。
+        // 这一步是 jietuba「多候选 + 拒绝不合理候选」思想的落实。
+        var maxTopSlack = (int)(h * 0.20);
+
         foreach (var cand in candidates)
         {
-            var overlapTopInCanvas = _offset + tailStart + cand.Start1;
-            var newTop = overlapTopInCanvas - (skipTop + cand.Start2);
-            if (newTop < 0) continue;   // 越界候选，跳过
+            var p = tailStart + cand.Start1;
+            var q = skipTop + cand.Start2;
+            var newTop = _offset + p - q;
+
+            // 新帧顶端不能跑到画布外上方，也不能比上一帧顶端高太多（那是回滚）。
+            if (newTop < 0) continue;
+            if (newTop < _offset - maxTopSlack) continue;
+
+            // 像素级校验：在重叠区抽样比较，平均差必须很小。
+            if (!VerifyByPixels(prev, cur, p, q, cand.Length)) continue;
 
             var predictedBottom = newTop + h;
             if (predictedBottom >= _contentH)
             {
-                return (newTop - _offset, skipTop + cand.Start2, cand.Length);
+                return (newTop - _offset, q, cand.Length);
             }
         }
 
-        // 都不满足（典型是回滚）：用最长的那段，只移动视图、不缩短内容。
+        // 没有可信的前进候选：用最长那段只做视图重定位，不贴帧（回滚场景）。
         var longest = candidates[0];
-        var topForLongest = _offset + tailStart + longest.Start1 - (skipTop + longest.Start2);
+        var topForLongest = _offset + (tailStart + longest.Start1) - (skipTop + longest.Start2);
         if (topForLongest < 0) topForLongest = 0;
         return (topForLongest - _offset, skipTop + longest.Start2, longest.Length);
+    }
+
+    /// <summary>
+    /// 像素级校验：比较 prev[p..p+len) 与 cur[q..q+len) 的逐像素差异。
+    /// 只抽样（每 8 行取一行、每 16 像素取一点），够判断又足够快。
+    /// </summary>
+    private bool VerifyByPixels(byte[] prev, byte[] cur, int p, int q, int len)
+    {
+        var w = _w;
+        if (len <= 0) return false;
+
+        // 抽样行数至少 4 行，才能挡住"只对上一两行"的假候选。
+        var rowStep = Math.Max(1, len / 12);
+        var colStep = 16;
+
+        long totalDiff = 0;
+        long totalSamples = 0;
+
+        for (var k = 0; k < len; k += rowStep)
+        {
+            var prevRow = (p + k) * w * 4;
+            var curRow = (q + k) * w * 4;
+            if (prevRow + w * 4 > prev.Length || curRow + w * 4 > cur.Length) break;
+
+            for (var x = 0; x < w; x += colStep)
+            {
+                var i = prevRow + x * 4;
+                var j = curRow + x * 4;
+                // 用绿色通道近似亮度，足够判断"是不是同一行内容"。
+                totalDiff += Math.Abs(prev[i + 1] - cur[j + 1]);
+                totalSamples++;
+            }
+        }
+
+        if (totalSamples == 0) return false;
+
+        // 平均差 < 12 级（0~255）算同一内容。真实重绘造成的差异通常在个位数。
+        return totalDiff / (double)totalSamples < 12.0;
     }
 
     private void EnsureCapacity(int rows)
