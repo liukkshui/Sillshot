@@ -8,8 +8,9 @@ using Hangline.Diagnostics;
 /// <summary>
 /// 长截图流程控制器（v0.4.0）：串起"选区 → 覆盖层 → 连续抓帧 → 拼接 → 出图"。
 ///
-/// 本版本只做**手动模式**（用户自己滚轮，程序只抓帧拼接）。
-/// 自动滚动在后续任务接入，接口位置已留好（AutoRequested 事件）。
+/// 手动模式（用户自己滚轮，程序只抓帧拼接）已完整可用。
+/// 自动滚动（按 A）在本任务是**最小版本**：接管光标 → 注入一屏滚轮 → 停下；
+/// 完整的收敛检测 / 自适应步长 / 到底判定在 Task 7 接入。
 /// </summary>
 public sealed class ScrollCaptureController
 {
@@ -21,6 +22,10 @@ public sealed class ScrollCaptureController
     private DispatcherTimer? _timer;
     private byte[]? _lastProfile;
     private long _lastStitchTick;
+
+    private bool _autoRunning;
+    private DispatcherTimer? _autoDelay;
+    private DispatcherTimer? _autoStepTimer;
 
     private Action<System.Windows.Media.Imaging.BitmapSource>? _onShot;
 
@@ -167,8 +172,92 @@ public sealed class ScrollCaptureController
 
     private void OnAutoRequested()
     {
-        // 自动滚动在 Task 6/7 接入；先把提示写在工具条上，不要在未实现时静默吞掉。
-        _overlay.UpdateHint("自动滚动尚未启用（本版本请手动滚动）");
+        if (_autoRunning) return;
+
+        // 用户要求：只提示，不弹确认对话框。
+        _overlay.UpdateHint("即将自动滚动，请不要动鼠标键盘（按 Esc 可中止）");
+
+        // 给用户 ~800ms 看清提示，然后开始。用定时器，不阻塞 UI 线程。
+        var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+        delay.Tick += (_, _) =>
+        {
+            delay.Stop();
+            StartAutoScroll();
+        };
+        delay.Start();
+        _autoDelay = delay;
+    }
+
+    /// <summary>
+    /// 自动滚动的最小可用版本（v0.4.0 Task 6）：接管光标 → 滚一屏 → 停下。
+    /// 完整循环（收敛检测、自适应步长、到底判定）在 Task 7。
+    /// </summary>
+    private void StartAutoScroll()
+    {
+        if (_grabber is null || _stitcher is null) return;
+        if (_autoRunning) return;
+
+        var g = _grabber;
+        var cx = g.ScreenX + g.Width / 2;
+        var cy = g.ScreenY + g.Height / 2;
+
+        if (!ScrollInjector.PrepareForeground(cx, cy))
+        {
+            _overlay.UpdateHint("无法接管前台窗口，请手动滚动");
+            return;
+        }
+
+        _autoRunning = true;
+        _autoStepTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(500)
+        };
+        _autoStepTimer.Tick += OnAutoStep;
+        _autoStepTimer.Start();
+    }
+
+    /// <summary>已经注入过多少步。最小版本滚 1 次就停。</summary>
+    private int _autoSteps;
+
+    private void OnAutoStep(object? sender, EventArgs e)
+    {
+        if (_grabber is null || _stitcher is null) { StopAutoScroll("已完成"); return; }
+
+        // 最小版本：滚半步，最多 1 次就停，验证注入链通。
+        try
+        {
+            using (var takeover = CursorTakeover.Take(
+                       _grabber.ScreenX + _grabber.Width / 2,
+                       _grabber.ScreenY + _grabber.Height / 2))
+            {
+                var linesPerNotch = 3;
+                var notches = Math.Max(1,
+                    (int)(_grabber.Height * _options.InitialStepRatio / (linesPerNotch * 16)));
+                ScrollInjector.SendWheel(-notches);
+            }
+
+            _autoSteps++;
+            _overlay.UpdateHint($"自动滚动第 {_autoSteps} 步（按 Esc 可中止）");
+
+            if (_autoSteps >= 1)
+            {
+                StopAutoScroll("已滚一屏，请继续手动滚动或按 Enter 完成");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("自动滚动失败", ex);
+            StopAutoScroll("自动滚动出错，请手动滚动");
+        }
+    }
+
+    private void StopAutoScroll(string hint)
+    {
+        _autoStepTimer?.Stop();
+        if (_autoStepTimer is not null) _autoStepTimer.Tick -= OnAutoStep;
+        _autoStepTimer = null;
+        _autoRunning = false;
+        _overlay.UpdateHint(hint);
     }
 
     /// <summary>
@@ -182,6 +271,15 @@ public sealed class ScrollCaptureController
         _timer?.Stop();
         if (_timer is not null) _timer.Tick -= OnTick;
         _timer = null;
+
+        // 自动滚动的定时器与状态必须一起清干净：漏掉任何一个都会在覆盖层关掉后继续注入滚轮。
+        _autoDelay?.Stop();
+        _autoDelay = null;
+        _autoStepTimer?.Stop();
+        if (_autoStepTimer is not null) _autoStepTimer.Tick -= OnAutoStep;
+        _autoStepTimer = null;
+        _autoRunning = false;
+        _autoSteps = 0;
 
         _overlay.Close();
         _grabber?.Dispose();

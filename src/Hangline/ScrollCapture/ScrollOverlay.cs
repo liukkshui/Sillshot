@@ -33,7 +33,7 @@ public sealed class ScrollOverlay : IDisposable
     /// <summary>用户按 Esc（取消）。</summary>
     public event Action? Cancelled;
 
-    /// <summary>用户按 A（一键到底）。本任务先留空，Task 6/7 才接。</summary>
+    /// <summary>用户按 A（一键到底）。控制器接上自动滚动的最小版本，完整循环在 Task 7。</summary>
     public event Action? AutoRequested;
 
     /// <summary>在指定选区（物理像素矩形 + 所在屏缩放）上铺开覆盖层。</summary>
