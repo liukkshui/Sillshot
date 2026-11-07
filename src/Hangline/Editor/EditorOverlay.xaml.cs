@@ -527,20 +527,45 @@ public partial class EditorOverlay : Window
         else if (e.Key == Key.Y && Keyboard.Modifiers == ModifierKeys.Control) { OnRedo(null!, null!); e.Handled = true; }
     }
 
+    /// <summary>编辑确认后输出图缩到 70%（用户要求「缩小 30%」）。</summary>
+    private const double OutputScale = 0.70;
+
     private void Confirm()
     {
         try
         {
-            _result = _annotations.Count == 0
+            var baked = _annotations.Count == 0
                 ? _source
                 : AnnotationRenderer.Bake(_source, _annotations.Snapshot());
+
+            _result = ScaleDown(baked, OutputScale);
         }
         catch (Exception ex)
         {
             Log.Error("烘焙标注失败，改用原图", ex);
-            _result = _source;
+            // 退回原图时也按同样比例缩放，保证「确认」的输出尺寸始终一致。
+            try { _result = ScaleDown(_source, OutputScale); }
+            catch { _result = _source; }
         }
         Close();
+    }
+
+    /// <summary>
+    /// 把位图等比缩到 <paramref name="scale"/>（0.70 = 缩到 70%）。
+    /// scale 非法（&lt;=0 或 &gt;=1）时原样返回。
+    /// </summary>
+    private static BitmapSource ScaleDown(BitmapSource src, double scale)
+    {
+        if (!(scale > 0) || scale >= 1.0) return src;
+
+        // 极小图缩完可能不足 1 像素，TransformedBitmap 会得到 0 宽而抛，先兜住。
+        var targetW = (int)Math.Round(src.PixelWidth * scale);
+        var targetH = (int)Math.Round(src.PixelHeight * scale);
+        if (targetW < 1 || targetH < 1) return src;
+
+        var transformed = new TransformedBitmap(src, new ScaleTransform(scale, scale));
+        transformed.Freeze();
+        return transformed;
     }
 
     private void Cancel()

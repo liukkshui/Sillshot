@@ -38,9 +38,15 @@
                     <Button Content="嗅探" Width="64" Height="30" Margin="8,0,0,0" Click="OnSniffCapture"/>
                 </StackPanel>
                 <TextBlock Text="显示/隐藏热键" Margin="0,0,0,4"/>
-                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
                     <TextBox x:Name="ToggleKey" Padding="6" Width="240"/>
                     <Button Content="嗅探" Width="64" Height="30" Margin="8,0,0,0" Click="OnSniffToggle"/>
+                </StackPanel>
+                <!-- v0.4.0 长截图热键 -->
+                <TextBlock Text="长截图热键" Margin="0,0,0,4"/>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                    <TextBox x:Name="ScrollKey" Padding="6" Width="240"/>
+                    <Button Content="嗅探" Width="64" Height="30" Margin="8,0,0,0" Click="OnSniffScroll"/>
                 </StackPanel>
 
                 <Border Style="{StaticResource GroupRule}"/>
