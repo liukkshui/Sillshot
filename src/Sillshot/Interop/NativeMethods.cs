@@ -172,4 +172,67 @@ internal static class NativeMethods
         if (!GetCursorPos(out var pt)) return null;
         return new System.Windows.Point(pt.X, pt.Y);
     }
+
+    // ---- v0.4.0 长截图的滚轮注入 ----
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    /// <summary>
+    /// SendInput 的输入事件。x64 下 Marshal.SizeOf 应为 **40 字节**
+    /// （uint type + 4 字节对齐填充 + 32 字节 MOUSEINPUT）；写死 28 会失败，这是经典坑。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT
+    {
+        public uint type;
+        public MOUSEINPUT mi;
+    }
+
+    public const uint INPUT_MOUSE = 0;
+    public const uint MOUSEEVENTF_WHEEL = 0x0800;
+    public const int WHEEL_DELTA = 120;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    // SetCursorPos 带 SetLastError：失败时要能用 Marshal.GetLastWin32Error() 说出原因。
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetCursorPos(int x, int y);
+
+    /// <summary>
+    /// 光标显示计数器：**引用计数**，show/hide 必须成对，不平衡会让光标永久隐藏。
+    /// 返回值是新的计数，正常桌面为 0 或正数。
+    /// </summary>
+    [DllImport("user32.dll")]
+    public static extern int ShowCursor(bool bShow);
+
+    // ---- v0.4.0 自动滚动：判断光标下窗口、把它提到前台 ----
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(POINT pt);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    /// <summary>GetAncestor 的 gaFlags：一路沿父链上溯到顶层窗口（不包含桌面窗口）。</summary>
+    public const uint GA_ROOT = 2;
+
+    /// <summary>
+    /// 取 <paramref name="hwnd"/> 的根祖先。WindowFromPoint 常返回子控件（浏览器里的渲染子窗），
+    /// 只有根祖先才是前台窗口判定的比较对象。
+    /// </summary>
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 }

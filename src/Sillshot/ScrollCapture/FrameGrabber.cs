@@ -115,6 +115,12 @@ public sealed class FrameGrabber : IDisposable
 
     public int Height { get; }
 
+    /// <summary>抓取区域左上角的屏幕物理像素 X。</summary>
+    public int ScreenX => _x;
+
+    /// <summary>抓取区域左上角的屏幕物理像素 Y。</summary>
+    public int ScreenY => _y;
+
     /// <summary>每行字节数（BGRA 4 字节/像素，top-down，无填充）。</summary>
     public int StrideBytes => _strideBytes;
 
