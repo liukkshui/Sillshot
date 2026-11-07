@@ -1,0 +1,119 @@
+namespace Hangline.Editor;
+
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Hangline.Core;
+using Hangline.Diagnostics;
+
+/// <summary>
+/// 把原图 + 标注**烘焙**成一张新位图（v0.3.2）。
+///
+/// 关键：马赛克必须真的做像素化（按块取平均色重画），而不是盖一层半透明灰罩子——
+/// 用户用它遮敏感信息，灰罩子遮不住。
+/// </summary>
+public static class AnnotationRenderer
+{
+    public static BitmapSource Bake(BitmapSource source, IReadOnlyList<Annotation> annotations)
+    {
+        var w = source.PixelWidth;
+        var h = source.PixelHeight;
+        if (w <= 0 || h <= 0) return source;
+
+        // 先把原图读成像素数组（马赛克要直接改像素）。
+        var pixels = CopyPixels(source);
+
+        // 1) 马赛克先改像素（必须在画标注之前，否则线会被块化）。
+        foreach (var a in annotations.OfType<MosaicAnnotation>())
+        {
+            Pixelate(pixels, w, h, a.Area, a.BlockSize);
+        }
+
+        // 2) 改完像素后重新组一张位图，再在上面画矢量标注。
+        var mosaicApplied = new WriteableBitmap(
+            BitmapSource.Create(w, h, source.DpiX, source.DpiY, PixelFormats.Bgra32, null, pixels, w * 4));
+        mosaicApplied.Freeze();
+
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawImage(mosaicApplied, new Rect(0, 0, w, h));
+            foreach (var a in annotations)
+            {
+                if (a is MosaicAnnotation) continue;   // 已经在像素层做过
+                a.Draw(dc);
+            }
+        }
+
+        var rtb = new RenderTargetBitmap(w, h, source.DpiX, source.DpiY, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private static byte[] CopyPixels(BitmapSource source)
+    {
+        // 统一转成 Bgra32，后面的像素运算才不用管各种格式。
+        var converted = source.Format == PixelFormats.Bgra32
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+
+        var stride = converted.PixelWidth * 4;
+        var pixels = new byte[stride * converted.PixelHeight];
+        converted.CopyPixels(pixels, stride, 0);
+        return pixels;
+    }
+
+    /// <summary>
+    /// 把指定矩形区域按 blockSize 块化：每块取块内平均色，再填满该块。
+    /// </summary>
+    private static void Pixelate(byte[] pixels, int imgW, int imgH, Rect area, int blockSize)
+    {
+        // 裁剪到图像边界。
+        var x0 = Math.Max(0, (int)Math.Floor(area.X));
+        var y0 = Math.Max(0, (int)Math.Floor(area.Y));
+        var x1 = Math.Min(imgW, (int)Math.Ceiling(area.Right));
+        var y1 = Math.Min(imgH, (int)Math.Ceiling(area.Bottom));
+        if (x1 <= x0 || y1 <= y0) return;
+
+        var tiles = MosaicTiles.Compute(x0, y0, x1 - x0, y1 - y0, blockSize);
+
+        foreach (var t in tiles.Tiles)
+        {
+            long sumB = 0, sumG = 0, sumR = 0, sumA = 0;
+            var count = 0;
+
+            for (var y = t.Y; y < t.Y + t.Height; y++)
+            {
+                for (var x = t.X; x < t.X + t.Width; x++)
+                {
+                    var i = (y * imgW + x) * 4;
+                    sumB += pixels[i];
+                    sumG += pixels[i + 1];
+                    sumR += pixels[i + 2];
+                    sumA += pixels[i + 3];
+                    count++;
+                }
+            }
+
+            if (count == 0) continue;
+            var b = (byte)(sumB / count);
+            var g = (byte)(sumG / count);
+            var r = (byte)(sumR / count);
+            var a = (byte)(sumA / count);
+
+            // 回填整块
+            for (var y = t.Y; y < t.Y + t.Height; y++)
+            {
+                for (var x = t.X; x < t.X + t.Width; x++)
+                {
+                    var i = (y * imgW + x) * 4;
+                    pixels[i] = b;
+                    pixels[i + 1] = g;
+                    pixels[i + 2] = r;
+                    pixels[i + 3] = a;
+                }
+            }
+        }
+    }
+}
