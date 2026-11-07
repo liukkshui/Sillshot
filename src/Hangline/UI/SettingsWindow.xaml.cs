@@ -192,6 +192,9 @@ public partial class SettingsWindow : Window
     {
         HotkeyCapture = CaptureKey.Text.Trim(),
         HotkeyToggleLine = ToggleKey.Text.Trim(),
+        // 长截图热键（v0.4.0）本窗没有输入框，必须显式沿用旧值：BuildNext 是 new() 逐项赋值，
+        // 漏掉这一项会让每次「保存」把用户的自定义组合悄悄退回默认 Ctrl+Alt+L。
+        HotkeyScrollCapture = _settings.HotkeyScrollCapture,
         MaxShots = (int)MaxShots.Value,
         VisibleCount = (int)VisibleCount.Value,
         ClearHours = int.TryParse(ClearHours.Text.Trim(), out var ch) ? Math.Clamp(ch, 0, 24 * 365) : _settings.ClearHours,

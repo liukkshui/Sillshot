@@ -7,6 +7,9 @@ public sealed class AppSettings
 {
     public string HotkeyCapture { get; set; } = "Ctrl+Alt+S";
     public string HotkeyToggleLine { get; set; } = "Ctrl+Alt+T";
+
+    /// <summary>长截图热键（v0.4.0）。</summary>
+    public string HotkeyScrollCapture { get; set; } = "Ctrl+Alt+L";
     public int MaxShots { get; set; } = 100;    // 上限（兼容旧名，语义=上限）
     [JsonIgnore]  // 别名；持久化走底层 MaxShots，避免序列化时 setter 反把值 clamp 回 50
     public int MaxItems { get => MaxShots; set => MaxShots = Math.Clamp(value, 50, 500); }

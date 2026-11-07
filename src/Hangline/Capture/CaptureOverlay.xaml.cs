@@ -25,9 +25,14 @@ public partial class CaptureOverlay : Window
 {
     private readonly BitmapSource _frozen;
     private readonly double _scale;
+    private readonly int _originX;
+    private readonly int _originY;
     private bool _dragging;
     private Point _startPx;
     private Int32Rect _selection;
+
+    /// <summary>本模式只返回选区矩形（物理像素，绝对屏幕坐标），不返回裁剪位图。</summary>
+    private bool _selectionOnly;
     private BitmapSource? _result;
 
     /// <param name="frozen">冻结后的物理像素位图（BGRA32，@96 DPI 元数据）。</param>
@@ -42,6 +47,8 @@ public partial class CaptureOverlay : Window
         InitializeComponent();
         _frozen = frozen;
         _scale = scale;
+        _originX = originX;
+        _originY = originY;
         Frozen.Source = frozen;
 
         // 物理像素 → DIP。WindowStartupLocation 必须是 Manual，否则会被系统摆到居中/默认位置。
@@ -71,6 +78,26 @@ public partial class CaptureOverlay : Window
         _result = null;
         ShowDialog();
         return _result;
+    }
+
+    /// <summary>
+    /// 只做框选、返回选中的**屏幕绝对物理像素矩形**（v0.4.0 长截图用它定位抓帧区域）。
+    /// 取消返回 null。
+    /// </summary>
+    public Int32Rect? ShowDialogAndSelect()
+    {
+        _result = null;
+        _selectionOnly = true;
+        ShowDialog();
+        _selectionOnly = false;
+        if (_result is null) return null;
+
+        // _selection 是相对冻结帧（虚拟屏左上角）的坐标，必须加上原点才是屏幕绝对坐标。
+        return new Int32Rect(
+            _selection.X + _originX,
+            _selection.Y + _originY,
+            _selection.Width,
+            _selection.Height);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -204,7 +231,14 @@ public partial class CaptureOverlay : Window
         var result = new CroppedBitmap(_frozen, _selection);
         result.Freeze();
         _result = result;
-        Log.Debug($"选区 {_selection.X},{_selection.Y} {_selection.Width}x{_selection.Height}px");
+
+        // 长截图模式只把 _result 当作「用户已确认」的信号，真正的返回值是 ShowDialogAndSelect
+        // 换算出的屏幕绝对矩形；这里除了日志分支外与普通截图路径完全一致。
+        if (_selectionOnly)
+            Log.Debug($"长截图选区 {_selection.X},{_selection.Y} {_selection.Width}x{_selection.Height}px");
+        else
+            Log.Debug($"选区 {_selection.X},{_selection.Y} {_selection.Width}x{_selection.Height}px");
+
         Close();
     }
 
