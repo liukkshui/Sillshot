@@ -89,12 +89,53 @@ public static class AnnotationRenderer
         using (var dc = visual.RenderOpen())
         {
             dc.DrawImage(mosaicApplied, new Rect(0, 0, w, h));
+
+            // 2b) 放大镜抠图（v0.4.1 Task 10）——**必须在矢量标注之前**。
+            //
+            //     镜片里显示的应该是"原图那块区域的放大"，而不是"已经画上标注的图"。
+            //     RenderOpen 里先 DrawImage 再画矢量，所以这段必须夹在两者之间：
+            //     放在 foreach 之后就抠到别人的线了（这正是本任务最容易翻车的点）。
+            //
+            //     源矩形一律走 MagnifierGeometry.IntegerSourceRect —— CroppedBitmap
+            //     的矩形一旦越界或宽高为 0 就直接抛，这是本任务唯一的崩溃风险点。
+            foreach (var a in toDraw.OfType<MagnifierAnnotation>())
+            {
+                var map = a.Mapping(w, h);
+                if (map.Factor <= 0) continue;          // 退化：跳过，绝不画越界/0尺寸的东西
+
+                var src = MagnifierGeometry.IntegerSourceRect(map, w, h);
+                if (src.Width < 1 || src.Height < 1) continue;
+
+                BitmapSource scaled;
+                try
+                {
+                    var cropped = new CroppedBitmap(mosaicApplied,
+                        new Int32Rect(src.X, src.Y, src.Width, src.Height));
+                    scaled = new TransformedBitmap(cropped, new ScaleTransform(
+                        map.Target.Width / src.Width,
+                        map.Target.Height / src.Height));
+                    scaled.Freeze();
+                }
+                catch (Exception ex)
+                {
+                    // 单块放大失败不该让整张烘焙失败（用户会连自己的笔迹一起丢）。
+                    // 但也不能静默：留一条日志，跳过这块。
+                    Log.Error($"放大镜抠图失败（{src.X},{src.Y},{src.Width},{src.Height}）", ex);
+                    continue;
+                }
+
+                dc.DrawImage(scaled, new Rect(
+                    map.Target.X, map.Target.Y, map.Target.Width, map.Target.Height));
+            }
+
             // 整张原图的矩形（原图像素坐标）。压暗整图 / 选区挖洞类标注需要它。
             var imageBounds = new Rect(0, 0, w, h);
             foreach (var a in toDraw)
             {
                 if (a is MosaicAnnotation) continue;      // 已经在像素层做过
                 if (a is FilterAnnotation) continue;     // 滤镜族同理（Task 7）
+                // 放大镜**不** continue：像素已在 2b) 贴过，但它的 Draw 只画边框/引线，
+                // 矢量部分仍然要走这里（否则镜片没有边框，用户看不出哪块被放大了）。
                 a.Draw(dc, imageBounds);
             }
         }

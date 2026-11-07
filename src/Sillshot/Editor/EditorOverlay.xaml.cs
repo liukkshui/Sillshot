@@ -50,6 +50,10 @@ public enum EditorTool
     // 标签位置也由 Core 算（DistanceLabelAnchor / AngleLabelAnchor），UI 层只负责画。
     Distance,     // 测距：拖一条线，中点上方（陡线则右侧）贴长度标签
     Angle,        // 测角：**两段拖拽**——先拖一条臂，再拖另一条臂
+
+    // ---- v0.4.1 放大镜族（Task 10）----
+    Magnifier,    // 放大镜：从圆心往外拖出镜片半径，镜片内是放大后的像素
+    Watermark,    // 水印：**单击即放置**（铺满整图，不需要拖）
 }
 
 /// <summary>
@@ -143,6 +147,38 @@ public partial class EditorOverlay : Window
     /// </summary>
     private Vec2? _angleVertexPx;
     private Vec2? _angleArmPx;
+
+    // ---------------- v0.4.1 放大镜族（Task 10）-------------
+
+    /// <summary>
+    /// 水印的默认文字（简报指定「仅供内部使用」，且**不弹输入框**）。
+    /// 换成可编辑文字需要一条输入 UI + 撤销语义的配合，本任务不做（见报告）。
+    /// </summary>
+    private const string DefaultWatermarkText = "仅供内部使用";
+
+    /// <summary>水印字号（原图像素）：够大能看清，又不至于一行只挤得下两三个字。</summary>
+    private const double WatermarkFontSize = 28;
+
+    /// <summary>水印不透明度：淡淡一层，不遮挡图内容（用户还要看图）。</summary>
+    private const double WatermarkOpacity = 0.28;
+
+    /// <summary>水印横向间距（原图像素）。28 号字约 6 个字宽 ≈ 170px。</summary>
+    private const double WatermarkStepX = 200;
+
+    /// <summary>水印纵向间距（原图像素）。比横向小：行间错位后才不会撞在一起。</summary>
+    private const double WatermarkStepY = 120;
+
+    /// <summary>水印斜向角度：截图工具常见的 -45°（自左上向右下）。</summary>
+    private const double WatermarkAngle = -45;
+
+    /// <summary>放大镜半径下限（原图像素）：太小镜片里挤不下内容。</summary>
+    private const double MinMagnifierRadius = MagnifierAnnotation.MinRadius;
+
+    /// <summary>放大镜半径上限：太大等于盖住整图，用户反而看不出放大了哪块。</summary>
+    private const double MaxMagnifierRadius = 400;
+
+    /// <summary>放大镜默认倍数（工具条暂不提供倍数调节，见报告）。</summary>
+    private const double MagnifierFactor = MagnifierAnnotation.DefaultFactor;
 
     public EditorOverlay(BitmapSource shot)
     {
@@ -265,6 +301,8 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolBracket, tool == EditorTool.Bracket);
         SetToolButton(ToolDistance, tool == EditorTool.Distance);
         SetToolButton(ToolAngle, tool == EditorTool.Angle);
+        SetToolButton(ToolMagnifier, tool == EditorTool.Magnifier);
+        SetToolButton(ToolWatermark, tool == EditorTool.Watermark);
 
         // 换工具时清掉测角的"半成品"：不然切走再切回来，会把一段陈旧的臂接上新拖拽，
         // 造出一个用户根本没画过的角。
@@ -354,6 +392,10 @@ public partial class EditorOverlay : Window
     private void OnToolBracket(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bracket);
     private void OnToolDistance(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Distance);
     private void OnToolAngle(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Angle);
+
+    // ---- v0.4.1 放大镜族（Task 10）----
+    private void OnToolMagnifier(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Magnifier);
+    private void OnToolWatermark(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Watermark);
 
     // ---------------- 测距单位循环（v0.4.1 Task 9） ----------------
 
@@ -513,6 +555,14 @@ public partial class EditorOverlay : Window
         if (_tool == EditorTool.SerialNumber)
         {
             PlaceSerialNumber(p);
+            e.Handled = true;
+            return;
+        }
+
+        // 水印同样是「单击即放置」：铺满整图，位置没有意义，所以不拖。
+        if (_tool == EditorTool.Watermark)
+        {
+            PlaceWatermark();
             e.Handled = true;
             return;
         }
@@ -765,6 +815,33 @@ public partial class EditorOverlay : Window
                     _angleArmPx = null;
                 }
                 break;
+
+            // ---- v0.4.1 放大镜族（Task 10）----
+            // 放大镜：按下点是**圆心**，拖到松手处的距离是**半径**。
+            // 引线指向按下点自身（圆心）——松手时镜片盖住了真正被放大的地方，
+            // 引线画到圆心会穿过镜片内容，所以指向"圆心"在语义上才说得通：
+            // 用户拖的是"我要放大这里"，而这里就是圆心。
+            //
+            // 半径夹在 [MinMagnifierRadius, MaxMagnifierRadius]：太小镜片里没内容，
+            // 太大等于盖住整图。判据同样不能用 PushIfMeaningful（Bounds 至少
+            // 2×MinRadius = 24 宽高，恒过 <3 的判据），改用真实半径。
+            case EditorTool.Magnifier:
+            {
+                var dx = endPx.X - startPx.X;
+                var dy = endPx.Y - startPx.Y;
+                var r = Math.Sqrt(dx * dx + dy * dy);
+                if (r >= MinMagnifierRadius)
+                {
+                    _annotations.Push(new MagnifierAnnotation(
+                        startPx,
+                        Math.Min(MaxMagnifierRadius, r),
+                        MagnifierFactor,
+                        _color,
+                        startPx));
+                    UpdateUndoButtons();
+                }
+                break;
+            }
         }
 
         RedrawInk(null, null);
@@ -784,6 +861,34 @@ public partial class EditorOverlay : Window
     private SpotlightAnnotation Spotlight(Rect hole, bool ellipse) =>
         new(hole, ellipse, Color.FromRgb(0x1A, 0x1A, 0x1A),
             SpotlightOpacity, _source.PixelWidth, _source.PixelHeight);
+
+    // ---------------- 水印工具 ----------------
+
+    /// <summary>
+    /// 放一层水印：铺满整图（注意是**整图**，不是"落点附近"）。
+    ///
+    /// 单击即放置、不需要拖：水印的位置没有意义——它本来就要铺满整张图。
+    /// 图像像素尺寸必须**在构造时带上**（Ruling R1）：预览阶段拿不到真实图尺寸，
+    /// <c>layer.Width</c> 是画布 DIP 宽度、未布局时还是 0/NaN。
+    ///
+    /// 不走 <c>PushIfMeaningful</c>：水印的 Bounds 是"极大矩形"，任何判据都恒过；
+    /// 它也没有"太小"的形态。重复点击会叠加多层水印——这与其它工具一致（用户可撤销）。
+    /// </summary>
+    private void PlaceWatermark()
+    {
+        _annotations.Push(new WatermarkAnnotation(
+            DefaultWatermarkText,
+            _color,
+            WatermarkFontSize,
+            WatermarkOpacity,
+            WatermarkStepX,
+            WatermarkStepY,
+            WatermarkAngle,
+            _source.PixelWidth,
+            _source.PixelHeight));
+        UpdateUndoButtons();
+        RedrawInk(null, null);
+    }
 
     private void PushIfMeaningful(Annotation a)
     {
@@ -1017,8 +1122,33 @@ public partial class EditorOverlay : Window
             InkLayer.Children.Add(poly);
         }
 
-        // 测距预览（v0.4.1 Task 9）：**直接复用 DistanceAnnotation 的 Render**，
-        // 于是拖动时看到的线段、端点横线、长度标签与松手后落定的成图完全一致，
+        // 放大镜拖动预览（v0.4.1 Task 10）：按下点固定为圆心，预览圈跟着鼠标长大。
+        // 只画一个圆 + 半径提示，**不做实际放大**：预览阶段手里只有原图的屏幕缩放副本，
+        // 实时抠图会闪、会慢；真放大在确认烘焙时做（见 AnnotationRenderer.Bake 的 2b 段）。
+        if (_dragging && tentativeEnd is not null && _tool == EditorTool.Magnifier)
+        {
+            var dx = tentativeEnd.Value.X - _dragStart.X;
+            var dy = tentativeEnd.Value.Y - _dragStart.Y;
+            var r = Math.Min(MaxMagnifierRadius, Math.Sqrt(dx * dx + dy * dy));
+            if (r > 0)
+            {
+                var preview = new Ellipse
+                {
+                    Width = r * 2,
+                    Height = r * 2,
+                    Stroke = new SolidColorBrush(_color),
+                    StrokeThickness = 1.5,
+                    StrokeDashArray = new DoubleCollection { 4, 3 },
+                    Fill = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(preview, _dragStart.X - r);
+                Canvas.SetTop(preview, _dragStart.Y - r);
+                InkLayer.Children.Add(preview);
+            }
+        }
+
+        // 测距预览（v0.4.1 Task 9）：**直接复用 DistanceAnnotation 的 Render**，        // 于是拖动时看到的线段、端点横线、长度标签与松手后落定的成图完全一致，
         // 不会出现"松手时突然变形"。代价是每帧一个临时对象，可接受。
         if (_dragging && tentativeEnd is not null && _tool == EditorTool.Distance)
         {
