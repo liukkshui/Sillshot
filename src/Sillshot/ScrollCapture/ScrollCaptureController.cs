@@ -1,4 +1,4 @@
-namespace Sillshot.ScrollCapture;
+﻿namespace Sillshot.ScrollCapture;
 
 using System.Windows;
 using System.Windows.Threading;
@@ -23,9 +23,7 @@ public sealed class ScrollCaptureController
     private byte[]? _lastProfile;
     private long _lastStitchTick;
 
-    private bool _autoRunning;
     private DispatcherTimer? _autoDelay;
-    private DispatcherTimer? _autoStepTimer;
 
     private Action<System.Windows.Media.Imaging.BitmapSource>? _onShot;
 
@@ -170,94 +168,71 @@ public sealed class ScrollCaptureController
         StopInternal(invokeCancel: true);
     }
 
+    private AutoScrollDriver? _autoDriver;
+
     private void OnAutoRequested()
     {
-        if (_autoRunning) return;
+        if (_autoDriver is { IsRunning: true }) return;
+        if (_grabber is null || _stitcher is null) return;
 
-        // 用户要求：只提示，不弹确认对话框。
+        // 用户要求：只提示，不弹确认对话框。给 ~800ms 看清提示再开始。
         _overlay.UpdateHint("即将自动滚动，请不要动鼠标键盘（按 Esc 可中止）");
 
-        // 给用户 ~800ms 看清提示，然后开始。用定时器，不阻塞 UI 线程。
         var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         delay.Tick += (_, _) =>
         {
             delay.Stop();
-            StartAutoScroll();
+            _autoDelay = null;
+            StartAutoDriver();
         };
         delay.Start();
         _autoDelay = delay;
     }
 
-    /// <summary>
-    /// 自动滚动的最小可用版本（v0.4.0 Task 6）：接管光标 → 滚一屏 → 停下。
-    /// 完整循环（收敛检测、自适应步长、到底判定）在 Task 7。
-    /// </summary>
-    private void StartAutoScroll()
+    /// <summary>启动自动滚动驱动。沿用同一个 Stitcher 实例，从当前已拼位置继续。</summary>
+    private void StartAutoDriver()
     {
         if (_grabber is null || _stitcher is null) return;
-        if (_autoRunning) return;
 
-        var g = _grabber;
-        var cx = g.ScreenX + g.Width / 2;
-        var cy = g.ScreenY + g.Height / 2;
+        _autoDriver = new AutoScrollDriver(
+            _options,
+            _grabber,
+            _stitcher,
+            text => _overlay.UpdateHint(text),
+            OnAutoFinished);
 
-        if (!ScrollInjector.PrepareForeground(cx, cy))
-        {
-            _overlay.UpdateHint("无法接管前台窗口，请手动滚动");
-            return;
-        }
-
-        _autoRunning = true;
-        _autoStepTimer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(500)
-        };
-        _autoStepTimer.Tick += OnAutoStep;
-        _autoStepTimer.Start();
+        _autoDriver.Start();
     }
 
-    /// <summary>已经注入过多少步。最小版本滚 1 次就停。</summary>
-    private int _autoSteps;
-
-    private void OnAutoStep(object? sender, EventArgs e)
+    /// <summary>自动滚动结束后的收尾。任何一种结束都**不**关闭覆盖层，用户仍可手动继续或按 Enter。</summary>
+    private void OnAutoFinished(AutoScrollEnd end)
     {
-        if (_grabber is null || _stitcher is null) { StopAutoScroll("已完成"); return; }
+        _autoDriver = null;
+        var height = _stitcher?.ContentHeight ?? 0;
 
-        // 最小版本：滚半步，最多 1 次就停，验证注入链通。
-        try
+        switch (end)
         {
-            using (var takeover = CursorTakeover.Take(
-                       _grabber.ScreenX + _grabber.Width / 2,
-                       _grabber.ScreenY + _grabber.Height / 2))
-            {
-                var linesPerNotch = 3;
-                var notches = Math.Max(1,
-                    (int)(_grabber.Height * _options.InitialStepRatio / (linesPerNotch * 16)));
-                ScrollInjector.SendWheel(-notches);
-            }
+            case AutoScrollEnd.ReachedEnd:
+                _overlay.UpdateStatus($"已滚到底（{height} px）");
+                _overlay.UpdateHint("Enter 完成 · Esc 取消");
+                break;
 
-            _autoSteps++;
-            _overlay.UpdateHint($"自动滚动第 {_autoSteps} 步（按 Esc 可中止）");
+            case AutoScrollEnd.NotScrollable:
+                // 降级回手动：canvas / offset / contentH 全部原样保留，已拼的内容一条都不丢。
+                _overlay.UpdateStatus($"已拼 {height} px（该窗口不响应自动滚动，已切回手动）");
+                _overlay.UpdateHint("请自己滚完按 Enter 完成");
+                break;
 
-            if (_autoSteps >= 1)
-            {
-                StopAutoScroll("已滚一屏，请继续手动滚动或按 Enter 完成");
-            }
+            case AutoScrollEnd.Aborted:
+                _overlay.UpdateStatus($"已拼 {height} px");
+                _overlay.UpdateHint("Enter 完成 · Esc 取消");
+                break;
+
+            case AutoScrollEnd.Failed:
+                _overlay.UpdateStatus($"已拼 {height} px");
+                _overlay.UpdateHint("自动滚动出错，请手动滚动");
+                break;
         }
-        catch (Exception ex)
-        {
-            Log.Error("自动滚动失败", ex);
-            StopAutoScroll("自动滚动出错，请手动滚动");
-        }
-    }
-
-    private void StopAutoScroll(string hint)
-    {
-        _autoStepTimer?.Stop();
-        if (_autoStepTimer is not null) _autoStepTimer.Tick -= OnAutoStep;
-        _autoStepTimer = null;
-        _autoRunning = false;
-        _overlay.UpdateHint(hint);
     }
 
     /// <summary>
@@ -272,15 +247,11 @@ public sealed class ScrollCaptureController
         if (_timer is not null) _timer.Tick -= OnTick;
         _timer = null;
 
-        // 自动滚动的定时器与状态必须一起清干净：漏掉任何一个都会在覆盖层关掉后继续注入滚轮。
+        // 自动滚动必须先中止再清理：漏掉这一步会在覆盖层关掉后继续注入滚轮。
+        _autoDriver?.Abort();
+        _autoDriver = null;
         _autoDelay?.Stop();
         _autoDelay = null;
-        _autoStepTimer?.Stop();
-        if (_autoStepTimer is not null) _autoStepTimer.Tick -= OnAutoStep;
-        _autoStepTimer = null;
-        _autoRunning = false;
-        _autoSteps = 0;
-
         _overlay.Close();
         _grabber?.Dispose();
         _grabber = null;
