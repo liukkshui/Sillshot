@@ -14,9 +14,9 @@
         SnapsToDevicePixels="False">
     <Window.Resources>
         <Style x:Key="ToolButton" TargetType="Button">
-            <Setter Property="Width" Value="34"/>
+            <Setter Property="Width" Value="32"/>
             <Setter Property="Height" Value="30"/>
-            <Setter Property="Margin" Value="1,0"/>
+            <Setter Property="Margin" Value="0,0"/>
             <Setter Property="FontSize" Value="16"/>
             <Setter Property="Foreground" Value="#FFE8E8F0"/>
             <Setter Property="Background" Value="Transparent"/>
@@ -62,7 +62,7 @@
                      MaxWidth 由代码按 WorkArea 宽度赋值（不写死像素，换显示器就错）。 -->
                 <WrapPanel x:Name="ToolRow" Orientation="Horizontal" HorizontalAlignment="Center">
                     <!-- 组 1：基础标注 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolRect" Content="▭" ToolTip="矩形" Style="{StaticResource ToolButton}"
                                 Click="OnToolRect"/>
                         <Button x:Name="ToolArrow" Content="➤" ToolTip="箭头" Style="{StaticResource ToolButton}"
@@ -81,7 +81,7 @@
                          不做成独立工具（工具条已经到 23 个位置了，R3/R13），
                          而是"当前箭头工具的样式"：点一下换下一种，ToolTip 报当前中文名。
                          只影响**之后新画**的箭头；已提交的箭头各自记住当时的头型/线型。 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="BtnArrowhead" Content="➤" ToolTip="箭头头型：箭头（点击切换）" Style="{StaticResource ToolButton}"
                                 Click="OnCycleArrowhead"/>
                         <Button x:Name="BtnStrokeStyle" Content="━" ToolTip="箭头线型：实线（点击切换）" Style="{StaticResource ToolButton}"
@@ -91,7 +91,7 @@
                     <!-- 组 1b：v0.4.1 说明性标注族（Task 8）：对话气泡 / 括号包注 + 文字字号调节。
                          字号按钮 A- / A+ 夹在 12~48 之间，只影响**之后新输入**的文字，
                          已提交的文字标注各自记住自己的字号（不全局生效，撤销语义不变）。 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolChatBubble" Content="💬" ToolTip="对话气泡（拖出气泡主体，尾巴朝下）" Style="{StaticResource ToolButton}"
                                 Click="OnToolChatBubble"/>
                         <Button x:Name="ToolBracket" Content="〔" ToolTip="括号包注（拖框，左右两侧括住）" Style="{StaticResource ToolButton}"
@@ -103,7 +103,7 @@
                     </StackPanel>
 
                     <!-- 组 2：v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolShape" Content="▢" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
                                 Click="OnToolShape"/>
                         <Button x:Name="ToolEllipse" Content="◯" ToolTip="椭圆" Style="{StaticResource ToolButton}"
@@ -115,7 +115,7 @@
                     </StackPanel>
 
                     <!-- 组 3：v0.4.1 高亮族（Task 5）：在选区外压暗、选区保持明亮 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolHighlight" Content="▣" ToolTip="矩形高亮（四周压暗）" Style="{StaticResource ToolButton}"
                                 Click="OnToolHighlight"/>
                         <Button x:Name="ToolSpotlight" Content="◎" ToolTip="聚光灯（椭圆压暗）" Style="{StaticResource ToolButton}"
@@ -127,7 +127,7 @@
                     </StackPanel>
 
                     <!-- 组 3b：v0.4.1 擦除族（Task 6）：擦除不是涂白，是让被盖住的标注消失 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolRectEraser" Content="⌫" ToolTip="矩形擦除（拖框擦掉框内标注）" Style="{StaticResource ToolButton}"
                                 Click="OnToolRectEraser"/>
                         <Button x:Name="ToolPenEraser" Content="⌧" ToolTip="画笔擦除（涂抹擦掉经过的标注）" Style="{StaticResource ToolButton}"
@@ -135,7 +135,7 @@
                     </StackPanel>
 
                     <!-- 组 3c：v0.4.1 滤镜族（Task 7）：矩形滤镜 / 画笔滤镜 + 滤镜种类循环 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolRectFilter" Content="▩" ToolTip="矩形滤镜（拖框，整块施加所选滤镜）" Style="{StaticResource ToolButton}"
                                 Click="OnToolRectFilter"/>
                         <Button x:Name="ToolPenFilter" Content="✎̶" ToolTip="画笔滤镜（涂抹，轨迹上施加所选滤镜）" Style="{StaticResource ToolButton}"
@@ -148,7 +148,7 @@
                          测距单位按钮的文案由代码按当前单位赋值（px / cm / mm / in），
                          另外 4 种（m / km / pt / ft）留在 Measurement 的完整能力里但不进 UI。
                          测角固定「度 + 1 位小数」，没有单位按钮。 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolDistance" Content="↔" ToolTip="测距（拖一条线，长度贴在旁边）" Style="{StaticResource ToolButton}"
                                 Click="OnToolDistance"/>
                         <Button x:Name="ToolAngle" Content="∠" ToolTip="测角（拖两次：先拖一条臂，再拖另一条臂）" Style="{StaticResource ToolButton}"
@@ -161,7 +161,7 @@
                          放大镜是「拖出一个镜片」（按下点为圆心、拖到松手处为半径），
                          水印是「单击即放置」（铺满整图，不需要拖）。
                          水印文字固定「仅供内部使用」，不弹输入框（简报指定的取舍）。 -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolMagnifier" Content="⊕" ToolTip="放大镜（从圆心往外拖出镜片，镜片内是放大后的内容）" Style="{StaticResource ToolButton}"
                                 Click="OnToolMagnifier"/>
                         <Button x:Name="ToolWatermark" Content="W" ToolTip="水印（单击铺满整图，文字「仅供内部使用」）" Style="{StaticResource ToolButton}"
@@ -169,7 +169,7 @@
                     </StackPanel>
 
                     <!-- 组 4：撤销 / 重做 / OCR -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
                                 Click="OnUndo"/>
                         <Button x:Name="BtnRedo" Content="↷" ToolTip="重做 (Ctrl+Y)" Style="{StaticResource ToolButton}"

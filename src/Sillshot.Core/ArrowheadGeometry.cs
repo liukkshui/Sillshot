@@ -97,12 +97,21 @@ public static class ArrowheadGeometry
         _ => 0.0,
     };
 
-    /// <summary>头型张角（照 Snow Shot 的 <c>get_arrowhead_angle</c>；圆类无角度）。</summary>
+    /// <summary>
+    /// 头型张角（照 Snow Shot 的 <c>get_arrowhead_angle</c>；圆类无角度）。
+    ///
+    /// **三角类取 28°，不是 Snow Shot 的 20°**——这是刻意偏离参考实现。
+    /// 原因：Snow Shot 的 20° 是「从肩点旋转的角度」，在 16px 头长下横向半宽只有
+    /// <c>tan(20°)×16 ≈ 5.47px</c>；而本项目 v0.3.2 的老箭头用 <c>headAngleDeg: 28</c>，
+    /// 半宽 <c>tan(28°)×16 ≈ 8.51px</c>。照抄 20° 会让默认箭头**肉眼可见地变窄 36%**，
+    /// 这不是升级，是视觉回归（实测 5.47 vs 8.51）。
+    /// 28° 与老箭头完全一致，保证「升级后默认箭头外观不变」。
+    /// </summary>
     public static double BaseAngleDeg(ArrowheadKind kind) => kind switch
     {
         ArrowheadKind.Bar => 90.0,
         ArrowheadKind.Arrow or ArrowheadKind.Triangle or ArrowheadKind.TriangleOutline
-            or ArrowheadKind.Diamond => 20.0,
+            or ArrowheadKind.Diamond => 28.0,
         _ => 0.0,
     };
 
