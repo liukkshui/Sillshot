@@ -786,13 +786,42 @@ public partial class PegView : UserControl
         var swaySettled = _pendulum.Step(dt);
         var pullSettled = _pullSpring.Step(dt);
 
+        // 滚动期抑制摆动（v0.3.2）：横向连续滚动时，相框的摆角如果照常积分，
+        // 会和滚动位移叠加成"抖成一片"。滚动期间把摆角快衰减到 0，
+        // 滚动停下后再自然恢复（_suppressSway 由 LineWindow 置位）。
+        if (_suppressSway)
+        {
+            var theta = _pendulum.Theta * 0.80;
+            var omega = _pendulum.Omega * 0.80;
+            if (Math.Abs(theta) < 1e-4) theta = 0;
+            if (Math.Abs(omega) < 1e-4) omega = 0;
+            _pendulum.SetState(theta, omega);
+        }
+
         Sway.Angle = _pendulum.Theta * 180 / Math.PI;
         Pull.Y = _pullSpring.Value;
         UpdateShadowFromSway(_pendulum.Theta * 180 / Math.PI);
 
-        _settled = swaySettled && pullSettled;
+        _settled = swaySettled && pullSettled && (!_suppressSway || _pendulum.Theta == 0);
         return _settled;
     }
+
+    /// <summary>
+    /// 滚动进行中时置 true：抑制相框摆动，避免横向位移与 pendulum 互相搅乱。
+    /// 由 <see cref="LineWindow"/> 在滚动开始/停止时切换。
+    /// </summary>
+    public bool SuppressSway
+    {
+        get => _suppressSway;
+        set
+        {
+            if (_suppressSway == value) return;
+            _suppressSway = value;
+            if (!value) RequestAnimation();   // 解除抑制后让 ticker 继续推进自然回摆
+        }
+    }
+
+    private bool _suppressSway;
 
     /// <summary>摆动静止判定的只读快照，供 LineWindow 布局时参考。</summary>
     public bool IsSettled => _settled;
