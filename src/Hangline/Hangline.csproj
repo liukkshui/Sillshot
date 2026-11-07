@@ -12,7 +12,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Hangline</AssemblyName>
     <RootNamespace>Hangline</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <!-- exe 鏂囦欢鏈韩銆佷换鍔＄鐞嗗櫒銆佹爣棰樻爮閮界敤杩欎竴鏋氬浘鏍囥€?-->
     <ApplicationIcon>Assets\Hangline.ico</ApplicationIcon>
     <!-- WFO0003锛歐inForms 鍒嗘瀽鍣ㄥ缓璁妸 DPI 鎰熺煡浠?app.manifest 鎸埌
