@@ -19,6 +19,7 @@ public enum EditorTool
     Pen,
     Mosaic,
     Text,
+    SerialNumber,
 }
 
 /// <summary>
@@ -54,6 +55,20 @@ public partial class EditorOverlay : Window
 
     /// <summary>马赛克块大小（图像像素）。</summary>
     private const int MosaicBlock = 9;
+
+    /// <summary>序号徽章的直径（图像像素）。</summary>
+    private const double SerialDiameter = 28;
+
+    /// <summary>
+    /// 下一个可用的序号（只增不减）。
+    ///
+    /// 规则见 Ruling R5：**撤销不回退**这个计数器，因为撤销的未必是序号那一步
+    /// （比如最后一步是画笔），减一会让新的序号和既有徽章重号——重号比跳号难解释得多。
+    /// 每次放置时还会把它和「栈内已有徽章的 Max+1」取大，这样即使栈被别处改动
+    /// （重做、容量淘汰）也不会给出比现有徽章更小的号。
+    /// 代价：连点 1/2/3 后撤销两次再点会得 4（跳号但不重号）。
+    /// </summary>
+    private long _nextSerial = 1;
 
     public EditorOverlay(BitmapSource shot)
     {
@@ -116,6 +131,7 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolPen, tool == EditorTool.Pen);
         SetToolButton(ToolMosaic, tool == EditorTool.Mosaic);
         SetToolButton(ToolText, tool == EditorTool.Text);
+        SetToolButton(ToolSerial, tool == EditorTool.SerialNumber);
 
         // 马赛克用十字光标更好涂；其它用默认箭头。
         InkLayer.Cursor = tool == EditorTool.Mosaic ? Cursors.Cross : Cursors.Arrow;
@@ -131,6 +147,7 @@ public partial class EditorOverlay : Window
     private void OnToolPen(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Pen);
     private void OnToolMosaic(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Mosaic);
     private void OnToolText(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Text);
+    private void OnToolSerial(object sender, RoutedEventArgs e) => SelectTool(EditorTool.SerialNumber);
 
     // ---------------- 颜色选择 ----------------
 
@@ -238,6 +255,18 @@ public partial class EditorOverlay : Window
             return;
         }
 
+        // 序号是「单击即放置」，不进拖动分支，也没有拖动预览。
+        if (_tool == EditorTool.SerialNumber)
+        {
+            var sp = ToSourcePixel(p);
+            _annotations.Push(new SerialNumberAnnotation(
+                NextSerialNumber(), sp.X, sp.Y, BadgeShape.OutlinedCircle, _color, SerialDiameter));
+            UpdateUndoButtons();
+            RedrawInk(null, null);
+            e.Handled = true;
+            return;
+        }
+
         _dragStart = p;
         _dragging = true;
 
@@ -329,6 +358,28 @@ public partial class EditorOverlay : Window
         if (a.Bounds.Width < 3 || a.Bounds.Height < 3) return;
         _annotations.Push(a);
         UpdateUndoButtons();
+    }
+
+    // ---------------- 序号工具 ----------------
+
+    /// <summary>
+    /// 取下一个序号：单调计数器与「栈内已有徽章的 Max+1」取大（空栈为 1）。
+    ///
+    /// 见 Ruling R5：撤销回退计数器会让新的序号与既有徽章重号（撤销的未必是序号那一步），
+    /// 所以计数器只增不减；扫栈结果只是下限，防止栈被外部改动后给出更小的号。
+    /// 代价：连点 1/2/3 后撤销两次再点会得 4（跳号但不重号）。
+    /// </summary>
+    private long NextSerialNumber()
+    {
+        var max = 0L;
+        foreach (var a in _annotations.Snapshot())
+        {
+            if (a is SerialNumberAnnotation sn && sn.Number > max) max = sn.Number;
+        }
+
+        var next = Math.Max(_nextSerial, max + 1);
+        _nextSerial = next + 1;     // 预留下一个，撤销不回退
+        return next;
     }
 
     // ---------------- 文字工具 ----------------

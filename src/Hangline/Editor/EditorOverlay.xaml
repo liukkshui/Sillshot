@@ -66,6 +66,8 @@
                             Click="OnToolMosaic"/>
                     <Button x:Name="ToolText" Content="T" ToolTip="文字" Style="{StaticResource ToolButton}"
                             Click="OnToolText"/>
+                    <Button x:Name="ToolSerial" Content="①" ToolTip="序号（单击放置）" Style="{StaticResource ToolButton}"
+                            Click="OnToolSerial"/>
                     <Border Width="1" Background="#33FFFFFF" Margin="6,4"/>
                     <Button x:Name="BtnUndo" Content="↶" ToolTip="撤销 (Ctrl+Z)" Style="{StaticResource ToolButton}"
                             Click="OnUndo"/>
