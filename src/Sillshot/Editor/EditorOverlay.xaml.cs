@@ -30,6 +30,10 @@ public enum EditorTool
     // ---- v0.4.1 高亮族（Task 5）----
     Highlight,    // 矩形高亮（聚光灯语义，矩形洞）
     Spotlight,    // 聚光灯（聚光灯语义，椭圆洞）
+
+    // ---- v0.4.1 擦除族（Task 6）----
+    RectEraser,   // 矩形擦除：拖框，框内标注失效
+    PenEraser,    // 画笔擦除：涂抹，经过的标注失效
 }
 
 /// <summary>
@@ -56,6 +60,7 @@ public partial class EditorOverlay : Window
     private bool _dragging;
     private List<Vec2>? _penPoints;
     private List<Vec2>? _mosaicPoints;
+    private List<Vec2>? _penEraserPoints;
 
     /// <summary>当前标注颜色（微信式色板）。</summary>
     private Color _color = Color.FromRgb(0xED, 0x4B, 0x4B);
@@ -65,6 +70,9 @@ public partial class EditorOverlay : Window
 
     /// <summary>马赛克块大小（图像像素）。</summary>
     private const int MosaicBlock = 9;
+
+    /// <summary>画笔擦除的笔刷半径（图像像素）。比马赛克略大：擦除要"够得着"标注中心。</summary>
+    private const double PenEraserRadius = 18;
 
     /// <summary>序号徽章的直径（图像像素）。</summary>
     private const double SerialDiameter = 28;
@@ -183,9 +191,13 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolBubble, tool == EditorTool.Bubble);
         SetToolButton(ToolHighlight, tool == EditorTool.Highlight);
         SetToolButton(ToolSpotlight, tool == EditorTool.Spotlight);
+        SetToolButton(ToolRectEraser, tool == EditorTool.RectEraser);
+        SetToolButton(ToolPenEraser, tool == EditorTool.PenEraser);
 
-        // 马赛克用十字光标更好涂；其它用默认箭头。
-        InkLayer.Cursor = tool == EditorTool.Mosaic ? Cursors.Cross : Cursors.Arrow;
+        // 马赛克/画笔擦除用十字光标更好涂；其它用默认箭头。
+        InkLayer.Cursor = tool is EditorTool.Mosaic or EditorTool.PenEraser
+            ? Cursors.Cross
+            : Cursors.Arrow;
     }
 
     private static void SetToolButton(Button b, bool active) =>
@@ -205,6 +217,8 @@ public partial class EditorOverlay : Window
     private void OnToolBubble(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bubble);
     private void OnToolHighlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Highlight);
     private void OnToolSpotlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Spotlight);
+    private void OnToolRectEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.RectEraser);
+    private void OnToolPenEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.PenEraser);
 
     // ---------------- 颜色选择 ----------------
 
@@ -340,6 +354,11 @@ public partial class EditorOverlay : Window
             var sp = ToSourcePixel(p);
             _mosaicPoints = new List<Vec2> { new(sp.X, sp.Y) };
         }
+        else if (_tool == EditorTool.PenEraser)
+        {
+            var sp = ToSourcePixel(p);
+            _penEraserPoints = new List<Vec2> { new(sp.X, sp.Y) };
+        }
 
         InkLayer.CaptureMouse();
         e.Handled = true;
@@ -363,6 +382,14 @@ public partial class EditorOverlay : Window
             var sp = ToSourcePixel(p);
             _mosaicPoints.Add(new Vec2(sp.X, sp.Y));
             RedrawInk(null, null, _mosaicPoints);
+            return;
+        }
+
+        if (_tool == EditorTool.PenEraser && _penEraserPoints is not null)
+        {
+            var sp = ToSourcePixel(p);
+            _penEraserPoints.Add(new Vec2(sp.X, sp.Y));
+            RedrawInk(null, null, null, _penEraserPoints);
             return;
         }
 
@@ -432,6 +459,24 @@ public partial class EditorOverlay : Window
 
             case EditorTool.Spotlight:
                 PushIfMeaningful(Spotlight(RectFrom(startPx, endPx), ellipse: true));
+                break;
+
+            // ---- v0.4.1 擦除族（Task 6）----
+            // 擦除不是涂白：它只是让框内其它标注在烘焙时被剔除，撤销掉就会重新出现。
+            // 所以这里用的还是 PushIfMeaningful——"太小就丢弃"的判据一样成立。
+            case EditorTool.RectEraser:
+                PushIfMeaningful(new RectEraserAnnotation(RectFrom(startPx, endPx)));
+                break;
+
+            case EditorTool.PenEraser:
+                // 单点轨迹擦不掉任何东西（没有线段可覆盖标注中心），等同误触，直接丢弃。
+                if (_penEraserPoints is { Count: > 1 })
+                {
+                    _annotations.Push(new PenEraserAnnotation(
+                        _penEraserPoints.ToList(), PenEraserRadius));
+                    UpdateUndoButtons();
+                }
+                _penEraserPoints = null;
                 break;
         }
 
@@ -538,7 +583,11 @@ public partial class EditorOverlay : Window
 
     // ---------------- 绘制 ----------------
 
-    private void RedrawInk(List<Vec2>? tentativePen, Point? tentativeEnd, List<Vec2>? tentativeMosaic = null)
+    private void RedrawInk(
+        List<Vec2>? tentativePen,
+        Point? tentativeEnd,
+        List<Vec2>? tentativeMosaic = null,
+        List<Vec2>? tentativePenEraser = null)
     {
         var keepTextBoxes = InkLayer.Children.OfType<TextBox>().ToList();
         InkLayer.Children.Clear();
@@ -554,14 +603,19 @@ public partial class EditorOverlay : Window
 
         // 矩形/箭头的拖动预览
         if (_dragging && tentativeEnd is not null &&
-            (_tool == EditorTool.Rect || _tool == EditorTool.Arrow))
+            (_tool == EditorTool.Rect || _tool == EditorTool.Arrow ||
+             _tool == EditorTool.RectEraser))
         {
             var rect = RectFrom(_dragStart, tentativeEnd.Value);
+            // 矩形擦除的预览用提示色（不是当前画笔色）：它提示"这块会被擦"，
+            // 与已提交的擦除框保持同一颜色，松手时才不会突然变样。
             var preview = new Rectangle
             {
                 Width = rect.Width,
                 Height = rect.Height,
-                Stroke = new SolidColorBrush(_color),
+                Stroke = new SolidColorBrush(_tool == EditorTool.RectEraser
+                    ? EraserAnnotation.HintColor
+                    : _color),
                 StrokeThickness = 1.5,
                 StrokeDashArray = new DoubleCollection { 4, 3 },
                 IsHitTestVisible = false,
@@ -603,6 +657,26 @@ public partial class EditorOverlay : Window
                 IsHitTestVisible = false,
             };
             foreach (var pt in sp)
+            {
+                var c = ToCanvasPoint(pt.X, pt.Y);
+                poly.Points.Add(c);
+            }
+            InkLayer.Children.Add(poly);
+        }
+
+        // 画笔擦除预览：沿轨迹画一条半透明宽虚线，让用户看到橡皮压在哪。
+        // 宽度按笔刷半径算（2 × 半径 × 缩放 = 直径），与烘焙时真正覆盖的范围一致。
+        if (_dragging && _tool == EditorTool.PenEraser && tentativePenEraser is { Count: > 1 })
+        {
+            var poly = new Polyline
+            {
+                Stroke = new SolidColorBrush(EraserAnnotation.HintColor),
+                StrokeThickness = Math.Max(1.5, 2 * PenEraserRadius * scale),
+                StrokeDashArray = new DoubleCollection { 5, 4 },
+                StrokeLineJoin = PenLineJoin.Round,
+                IsHitTestVisible = false,
+            };
+            foreach (var pt in tentativePenEraser)
             {
                 var c = ToCanvasPoint(pt.X, pt.Y);
                 poly.Points.Add(c);
