@@ -261,11 +261,20 @@ public partial class PegView : UserControl
             return;
         }
 
-        Preview.Source = shot.Image;
-        SizeLabel.Text = $"{shot.Image.PixelWidth}×{shot.Image.PixelHeight}";   // 尺寸标签 11px YaHei UI
+        ApplyImageGeometry(shot.Image);
         RefreshPinned();
+    }
 
-        var (frameWidth, frameHeight) = Fit(shot.Image.PixelWidth, shot.Image.PixelHeight);
+    /// <summary>
+    /// 按当前位图重算相框尺寸、裁剪矩形与旋转轴（v0.3.5）。
+    /// 构造时调一次；「编辑标注」原地换图后也要再调一次，否则相框还按旧尺寸摆着。
+    /// </summary>
+    private void ApplyImageGeometry(BitmapSource image)
+    {
+        Preview.Source = image;
+        SizeLabel.Text = $"{image.PixelWidth}×{image.PixelHeight}";   // 尺寸标签 11px YaHei UI
+
+        var (frameWidth, frameHeight) = Fit(image.PixelWidth, image.PixelHeight);
         Frame.Width = frameWidth;
         Frame.Height = frameHeight;
         Width = frameWidth + ShadowSide * 2;
@@ -290,6 +299,15 @@ public partial class PegView : UserControl
     /// </summary>
     public void RefreshPinned()
     {
+        // v0.3.5：原地换图后（编辑标注），store 里的 Shot.Image 已经变了，
+        // 但本实例的 Preview.Source 还是旧的。这里顺手把位图与尺寸同步一遍——
+        // 对便笺无意义（便笺没有位图），跳过。
+        if (Shot.Kind == ShotKind.Image && Shot.Image is not null &&
+            !ReferenceEquals(Preview.Source, Shot.Image))
+        {
+            ApplyImageGeometry(Shot.Image);
+        }
+
         if (Shot.Pinned)
         {
             ClipRing.Background = PinnedClip;
@@ -652,6 +670,15 @@ public partial class PegView : UserControl
             var pinItem = new MenuItem { Header = shot.Pinned ? "取消钉住" : "钉住" };
             pinItem.Click += (_, _) => TogglePinned();
 
+            // v0.3.5：编辑标注。只对图片条目有意义（便笺没有位图可画）。
+            if (shot.Kind == ShotKind.Image)
+            {
+                var editItem = new MenuItem { Header = "编辑标注…" };
+                editItem.Click += (_, _) => EditAnnotations();
+                menu.Items.Add(editItem);
+                menu.Items.Add(new Separator());
+            }
+
             var openItem = new MenuItem { Header = "打开" };
             openItem.Click += (_, _) => OpenShot();
 
@@ -671,6 +698,42 @@ public partial class PegView : UserControl
         catch (Exception ex)
         {
             Log.Error($"打开截图菜单失败 shot={shot.Id}", ex);
+        }
+    }
+
+    /// <summary>
+    /// 右键 →「编辑标注…」（v0.3.5）：把这张图送进全屏编辑器，
+    /// 确认后用结果**原地替换**这张图（id / 队龄 / 钉住状态都不变）。
+    ///
+    /// 取消则什么都不做——原图保持原样。
+    /// </summary>
+    private void EditAnnotations()
+    {
+        if (!TryResolveShot(out var shot)) return;
+        if (shot.Kind != ShotKind.Image || shot.Image is null) return;
+
+        try
+        {
+            var edited = new Hangline.Editor.EditorOverlay(shot.Image).ShowForEdit();
+            if (edited is null)
+            {
+                Log.Info($"编辑标注取消 shot={shot.Id}");
+                return;
+            }
+
+            // 原地替换：编辑的是同一张图，不该在绳上多出第二张。
+            if (_store.ReplaceImage(shot.Id, edited))
+            {
+                Log.Info($"编辑标注完成 shot={shot.Id} {edited.PixelWidth}x{edited.PixelHeight}");
+            }
+            else
+            {
+                Log.Error($"编辑标注后替换失败（图可能已被移走）shot={shot.Id}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"编辑标注失败 shot={shot.Id}", ex);
         }
     }
 
