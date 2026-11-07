@@ -118,9 +118,7 @@ public sealed class ScrollLayout
     }
 
     /// <summary>
-    /// 把越界偏移拉回合法区间。返回「是否发生过越界」——true 表示调用方应播放回落动画：
-    /// 偏移已经归位，动画的起止值由调用方自己记（松手前的最后偏移 → 归位值）。
-    /// 已经合法时直接返回 false（无需动画）。
+    /// 把越界偏移拉回合法区间。返回「是否发生过越界」。
     /// </summary>
     public bool Settle()
     {
@@ -134,26 +132,8 @@ public sealed class ScrollLayout
     }
 
     /// <summary>
-    /// 当前偏移是否越过了合法区间（回弹期）。true 表示"松手时应该弹回"。
-    /// </summary>
-    public bool IsOverscrolled => _offset < 0 || _offset > MaxOffset;
-
-    /// <summary>
-    /// 越界时应该回弹到的目标位置（合法区间内的最近端点）；没越界时就是当前位置。
-    ///
-    /// 与 <see cref="Settle"/> 的区别：本属性**只告诉你该去哪**，不改变当前偏移，
-    /// 让 UI 层能拿 (当前偏移 → 目标) 去播一段弹簧动画，而不是瞬间跳过去。
-    /// </summary>
-    public double ReboundTarget => ClampLegal(_offset);
-
-    /// <summary>
-    /// 当前偏移离合法位置有多远（像素）。没越界时为 0。
-    /// </summary>
-    public double OverscrollDistance => Math.Abs(_offset - ClampLegal(_offset));
-
-    /// <summary>
     /// 该条目相对视口左缘的 x 坐标（DIP，可为负、可超过视口宽）。
-    /// 溢出条目因此天然落在视口外；不做范围限制，索引由调用方保证。
+    /// 不做范围限制，索引由调用方保证。
     /// </summary>
     public double XOf(int index) => index * _itemWidth - _offset;
 
