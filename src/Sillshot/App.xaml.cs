@@ -388,17 +388,9 @@ public partial class App : Application
             }
             else
             {
-                // v0.3.2：截图后先进编辑悬浮窗（默认右下角），确认才落库。
-                var edited = new Sillshot.Editor.EditorOverlay(shot).ShowForEdit();
-                if (edited is null)
-                {
-                    Log.Info("截图编辑取消");
-                }
-                else
-                {
-                    // 落库 + 按设置决定弹不弹；抽成方法让这条契约能脱离覆盖层单独验证。
-                    AcceptCapture(edited);
-                }
+                // v0.3.5：截图直接落库并挂到绳子上，**不再**自动进编辑器。
+                // 想标注的图，到绳上右键 →「编辑标注…」再进编辑器。
+                AcceptCapture(shot);
             }
         }
         catch (Exception ex)

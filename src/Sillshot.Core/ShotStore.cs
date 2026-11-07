@@ -155,6 +155,28 @@ public sealed class ShotStore
         Raise();
     }
 
+    /// <summary>
+    /// 就地替换某张图的位图（v0.3.5「编辑标注」用）。
+    /// 保持 id / 创建时间 / 队龄 / 钉住状态不变 —— 用户看到的是「这张图变了」，不是「多了一张」。
+    /// 文本便笺没有位图，替换无意义，返回 false。
+    /// </summary>
+    public bool ReplaceImage(Guid id, BitmapSource image)
+    {
+        Debug.Assert(image is null || image.IsFrozen, "ShotStore.ReplaceImage 只接受冻结的 BitmapSource");
+
+        var shot = _shots.FirstOrDefault(s => s.Id == id);
+        if (shot is null || shot.Kind != ShotKind.Image || image is null) return false;
+
+        // 内存记账要按新尺寸调整，否则换大图后预算会少算、换小图会多算。
+        _bytes -= shot.ApproxBytes;
+        shot.SwapImageInternal(image);
+        _bytes += shot.ApproxBytes;
+
+        Trim();
+        Raise();
+        return true;
+    }
+
     public void Sweep()
     {
         if (SweepCore()) Raise();
