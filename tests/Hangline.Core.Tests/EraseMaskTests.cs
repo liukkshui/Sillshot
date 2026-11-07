@@ -179,4 +179,42 @@ public class EraseMaskTests
         Assert.Single(kept);
         Assert.Equal("c", kept[0].Name);
     }
+
+    // ── v0.4.1 最终审阅 I-3：显式「不可擦除」谓词 ──
+
+    /// <summary>
+    /// 带 isUnremovable 谓词时，被标记的对象即使中心点落在擦除区域内也保留。
+    /// 这钉住「水印不被擦除」是代码保证，不是 Bounds 极大的几何巧合。
+    /// </summary>
+    [Fact]
+    public void UnremovableSurvivesEvenWhenCovered()
+    {
+        var region = EraseRegion.ForRect(0, 0, 200, 200);
+        var covered = new object();
+        var unremovable = new object();
+
+        var kept = EraseMask.Filter(
+            new[] { covered, unremovable },
+            new[] { region },
+            _ => new Rect2(100, 100, 1, 1),      // 两者中心都在区域内
+            a => a == unremovable);              // 只有后者不可擦除
+
+        Assert.Single(kept);
+        Assert.Same(unremovable, kept[0]);
+    }
+
+    /// <summary>不传谓词时行为完全不变（维持既有的「全被擦掉」语义）。</summary>
+    [Fact]
+    public void NoPredicateKeepsExistingBehaviour()
+    {
+        var region = EraseRegion.ForRect(0, 0, 200, 200);
+        var a1 = new object();
+
+        var kept = EraseMask.Filter(
+            new[] { a1 },
+            new[] { region },
+            _ => new Rect2(100, 100, 1, 1));
+
+        Assert.Empty(kept);
+    }
 }

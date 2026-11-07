@@ -100,7 +100,8 @@ public static class EraseMask
     public static IReadOnlyList<T> Filter<T>(
         IReadOnlyList<T> annotations,
         IReadOnlyList<EraseRegion> erasers,
-        Func<T, Rect2> boundsOf) where T : class
+        Func<T, Rect2> boundsOf,
+        Func<T, bool>? isUnremovable = null) where T : class
     {
         if (annotations is null || annotations.Count == 0) return Array.Empty<T>();
         // 没有擦除区域时原样返回，避免白跑一遍装箱与列表分配。
@@ -110,6 +111,16 @@ public static class EraseMask
         foreach (var a in annotations)
         {
             if (a is null) continue;
+
+            // 语义上不可被擦除的标注（如铺满整图的水印）直接保留：
+            // 「擦掉一部分水印」没有意义，要么整张有、要么整张没有。
+            // 这条保护必须由调用方显式声明，不能依赖「它的 Bounds 恰好极大」的巧合——
+            // 那种巧合会在改参数时静默失效（v0.4.1 最终审阅 I-3）。
+            if (isUnremovable is not null && isUnremovable(a))
+            {
+                kept.Add(a);
+                continue;
+            }
 
             var b = boundsOf(a);
             var cx = b.X + b.Width / 2;
