@@ -159,14 +159,18 @@ public sealed class ScrollLayout
         // 视口左缘所在条目：index = floor(offset / 条目宽)。offset 为负（回弹期）时得 -1，
         // 正好把视口左侧那张溢出条目算进来，裁到 0 后仍从第 0 条起。
         var first = (int)Math.Floor(_offset / _itemWidth + Epsilon);
-        var lastFull = first + _visibleCount - 1;
-        // 被视口右缘切到的最后一条（index * 宽 < offset + 视口宽）。
-        var lastInView = (int)Math.Ceiling((_offset + _viewportWidth) / _itemWidth - Epsilon) - 1;
 
-        // 右端取「整屏窗口 + 溢出」与「视口内真正切到的」两者较大者：
-        // 条目宽小于「视口宽 / 可见数」时靠后者保证视口内一条不漏。
+        // 「完整显示」的条数：等于 min(视口宽/条目宽, VisibleCount)。
+        // - 未缩窄（条目宽 = 视口宽/可见数）时 = VisibleCount，旧语义不变；
+        // - 缩窄后（条目宽 = 视口宽/(可见数+溢出数)）时仍 = VisibleCount，
+        //   多出来的槽位自然由两侧的 _overflowEachSide 占掉。
+        var fits = (int)Math.Floor(_viewportWidth / _itemWidth + Epsilon);
+        if (fits < 1) fits = 1;
+        fits = Math.Min(fits, _visibleCount);
+
+        // 两侧各多渲染 _overflowEachSide 张（半张露在屏外的溢出张）。
         var lo = Math.Max(0, first - _overflowEachSide);
-        var hi = Math.Min(_itemCount - 1, Math.Max(lastFull + _overflowEachSide, lastInView));
+        var hi = Math.Min(_itemCount - 1, first + fits - 1 + _overflowEachSide);
         if (hi < lo)
         {
             return Array.Empty<int>();
