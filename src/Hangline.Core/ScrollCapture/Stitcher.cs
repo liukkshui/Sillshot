@@ -180,9 +180,13 @@ public sealed class Stitcher
         // 若 prev[p] == cur[q]，则画布行 (_offset + p) 对应新帧第 q 行，
         // 所以新帧顶端落在画布中的位置 = _offset + p - q。
         //
-        // 哈希匹配只是候选（分段均值有碰撞可能），必须再做一次**像素级校验**：
-        // 真正对齐的重叠区，逐行像素差会很小；撞上来的假候选会差得离谱。
-        // 这一步是 jietuba「多候选 + 拒绝不合理候选」思想的落实。
+        // 打分接受（思路照 snow-apps 的 CandidateDiagnostics）：
+        // 光「匹配够长」不足以说明这是真的滚动，必须同时满足三条：
+        //   1) 匹配行占可用行数的比例够高（weighted share）
+        //   2) 匹配在画面里**空间分散**（不止挤在某一处，否则是重复内容撞上）
+        //   3) 对齐后相邻行确实一致（像素校验）
+        // 三条不全满足就明确返回「没有可信运动」，**不要**退而求其次地返回一个假位移——
+        // 那个假位移会被上层当成「滚不动 = 到底」，正是自动滚动过早收工的根因。
         var maxTopSlack = (int)(h * 0.20);
 
         foreach (var cand in candidates)
@@ -191,11 +195,18 @@ public sealed class Stitcher
             var q = skipTop + cand.Start2;
             var newTop = _offset + p - q;
 
-            // 新帧顶端不能跑到画布外上方，也不能比上一帧顶端高太多（那是回滚）。
             if (newTop < 0) continue;
             if (newTop < _offset - maxTopSlack) continue;
 
-            // 像素级校验：在重叠区抽样比较，平均差必须很小。
+            // 1) 覆盖率：重叠必须占「上一帧可用区」的相当一部分。
+            var availableRows = prevHashes.Length - (tailStart - 0);
+            var share = cand.Length / (double)Math.Max(1, availableRows);
+            if (share < MinInlierShare) continue;
+
+            // 2) 空间分散：把重叠区切成 4 段，要求至少 3 段逐行都一致。
+            if (!VerifyCoverageAcrossBands(prev, cur, p, q, cand.Length, MinBandPass)) continue;
+
+            // 3) 像素校验。
             if (!VerifyByPixels(prev, cur, p, q, cand.Length)) continue;
 
             var predictedBottom = newTop + h;
@@ -205,11 +216,79 @@ public sealed class Stitcher
             }
         }
 
-        // 没有可信的前进候选：用最长那段只做视图重定位，不贴帧（回滚场景）。
-        var longest = candidates[0];
-        var topForLongest = _offset + (tailStart + longest.Start1) - (skipTop + longest.Start2);
-        if (topForLongest < 0) topForLongest = 0;
-        return (topForLongest - _offset, skipTop + longest.Start2, longest.Length);
+        // 走到这里说明「没有可信的前进候选」。但这不等于「画面没动」——
+        // 也可能是往回滚了（回滚时新帧顶端会高于上一帧，newTop < _offset）。
+        // 只有**确实检测到向上位移且像素对得上**时，才当作回滚返回；
+        // 否则明确返回 null，让上层知道"这一帧没有可用的运动证据"。
+        foreach (var cand in candidates)
+        {
+            var p = tailStart + cand.Start1;
+            var q = skipTop + cand.Start2;
+            var newTop = _offset + p - q;
+
+            if (newTop < 0) continue;               // 不能跑到画布外上方
+            if (newTop >= _offset) continue;        // 不是回滚方向
+            // 回滚距离不设上限：用户可能一口气滚回好几屏。只要像素对得上就接受，
+            // 因为回滚**只移动视图、不贴帧**，即使判断错也不会破坏已拼内容。
+            if (cand.Length / (double)Math.Max(1, prevHashes.Length) < MinInlierShare) continue;
+            if (!VerifyCoverageAcrossBands(prev, cur, p, q, cand.Length, MinBandPass)) continue;
+            if (!VerifyByPixels(prev, cur, p, q, cand.Length)) continue;
+
+            return (newTop - _offset, q, cand.Length);
+        }
+
+        return null;
+    }
+
+    /// <summary>重叠至少要占上一帧可用行数的这个比例。</summary>
+    private const double MinInlierShare = 0.35;
+
+    /// <summary>空间分散校验：分几段检查、至少几段要通过。</summary>
+    private const int BandCount = 4;
+    private const int MinBandPass = 3;
+
+    /// <summary>
+    /// 把重叠区沿纵向切成若干段，逐段核对「prev 与 cur 对应行是否一致」。
+    ///
+    /// 为什么需要它：重复内容（空白行、重复的列表项）会让某一处看起来匹配得很好，
+    /// 但那种匹配**只集中在局部**。真实滚动时整段重叠区都应当一致。
+    /// snow-apps 用「inlier_tiles ≥ 4」表达同一件事。
+    /// </summary>
+    private bool VerifyCoverageAcrossBands(byte[] prev, byte[] cur, int p, int q, int len, int minPass)
+    {
+        if (len < BandCount) return false;
+
+        var bandLen = len / BandCount;
+        var passed = 0;
+
+        for (var band = 0; band < BandCount; band++)
+        {
+            var start = band * bandLen;
+            var count = Math.Min(bandLen, len - start);
+            if (count <= 0) break;
+
+            // 每段抽 6 行，逐行比对整行的分段哈希。
+            var rows = Math.Min(6, count);
+            var ok = 0;
+            for (var r = 0; r < rows; r++)
+            {
+                var rowInBand = start + (rows == 1 ? 0 : r * (count - 1) / (rows - 1));
+                var prevRow = p + rowInBand;
+                var curRow = q + rowInBand;
+                if (prevRow >= _frameH || curRow >= _frameH) break;
+
+                var prevHash = RowHash.RowSegmentHash(
+                    new ReadOnlySpan<byte>(prev, prevRow * _w * 4, _w * 4), _w - _ignoreRightPixels);
+                var curHash = RowHash.RowSegmentHash(
+                    new ReadOnlySpan<byte>(cur, curRow * _w * 4, _w * 4), _w - _ignoreRightPixels);
+
+                if (prevHash == curHash) ok++;
+            }
+
+            if (ok >= rows - 1) passed++;   // 允许该段有 1 行误差（重绘）
+        }
+
+        return passed >= minPass;
     }
 
     /// <summary>
@@ -220,6 +299,10 @@ public sealed class Stitcher
     {
         var w = _w;
         if (len <= 0) return false;
+
+        // 只比较**有效宽度**：右侧滚动条每帧都在变，把它算进像素校验会让真实匹配被否掉。
+        // （与主匹配通道的 _ignoreRightPixels 保持同一口径。）
+        var usableWidth = Math.Max(1, w - _ignoreRightPixels);
 
         // 抽样行数至少 4 行，才能挡住"只对上一两行"的假候选。
         var rowStep = Math.Max(1, len / 12);
@@ -234,7 +317,7 @@ public sealed class Stitcher
             var curRow = (q + k) * w * 4;
             if (prevRow + w * 4 > prev.Length || curRow + w * 4 > cur.Length) break;
 
-            for (var x = 0; x < w; x += colStep)
+            for (var x = 0; x < usableWidth; x += colStep)
             {
                 var i = prevRow + x * 4;
                 var j = curRow + x * 4;
