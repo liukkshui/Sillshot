@@ -19,8 +19,18 @@ using Hangline.Core;
 /// </summary>
 public sealed class BubbleAnnotation : Annotation
 {
-    /// <summary>描边宽度（原图像素）。与其它标注的 3 像素一致。</summary>
-    private const double StrokeWidthPx = 3;
+    /// <summary>
+    /// 描边宽度（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasSpeechBubbleStyle::strokeWidth</c> 默认 2.0（旧值 3 是错的）。
+    /// </summary>
+    private const double StrokeWidthPx = 2;
+
+    /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasSpeechBubbleStyle::stroke</c> 默认 <c>#216BA5</c>。
+    /// 注意编辑器仍会显式传入当前画笔色，这个常量是<b>构造签名的默认值</b>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0x21, 0x6B, 0xA5);
 
     /// <summary>没指定填充时的极淡白：纯描边的气泡看不出"是个气泡"。</summary>
     private static readonly Color DefaultFill = Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF);
@@ -32,13 +42,13 @@ public sealed class BubbleAnnotation : Annotation
 
     /// <param name="body">椭圆主体的外接矩形（原图像素）。</param>
     /// <param name="tailTip">尾巴尖的位置（原图像素）。</param>
-    /// <param name="stroke">描边颜色。</param>
+    /// <param name="stroke">描边颜色；<c>null</c> 时用源码默认 <c>#216BA5</c>。</param>
     /// <param name="fill">填充颜色；<c>null</c> 时用极淡白。</param>
-    public BubbleAnnotation(Rect body, Point tailTip, Color stroke, Color? fill = null)
+    public BubbleAnnotation(Rect body, Point tailTip, Color? stroke = null, Color? fill = null)
     {
         _body = body;
         _tailTip = tailTip;
-        _stroke = stroke;
+        _stroke = stroke ?? DefaultStrokeColor;
         _fill = fill ?? DefaultFill;
     }
 

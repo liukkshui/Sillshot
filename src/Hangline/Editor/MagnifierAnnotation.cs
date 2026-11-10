@@ -22,17 +22,22 @@ using Hangline.Core;
 /// </summary>
 public sealed class MagnifierAnnotation : Annotation
 {
-    /// <summary>边框线宽（原图像素）。</summary>
-    private const double BorderWidthPx = 3;
+    /// <summary>
+    /// 边框线宽（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasMagnifierStyle::strokeWidth</c> 默认 2.0（旧值 3 是错的）。
+    /// </summary>
+    private const double BorderWidthPx = 2;
 
     /// <summary>预览/烘焙都用的最小半径：小于它的镜片里几乎挤不下内容。</summary>
     public const double MinRadius = 12;
 
     /// <summary>
-    /// 默认倍数：2.5 在截图场景里"看得清细节又不至于只剩色块"。
+    /// 默认倍数。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasMagnifierStyle::factor</c> 默认 2.0（旧值 2.5 是错的）。
+    ///
     /// 工具条暂不提供倍数调节（见报告"与简报不一致的地方"）。
     /// </summary>
-    public const double DefaultFactor = 2.5;
+    public const double DefaultFactor = 2.0;
 
     private readonly Point _center;
     private readonly double _radius;

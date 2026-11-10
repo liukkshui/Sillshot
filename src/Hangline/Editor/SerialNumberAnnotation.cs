@@ -26,11 +26,27 @@ public enum BadgeShape
 /// </summary>
 public sealed class SerialNumberAnnotation : Annotation
 {
-    /// <summary>描边宽度（**原图像素**）。预览经缩放变换后自动等比缩放。</summary>
+    /// <summary>
+    /// 描边宽度（**原图像素**）。预览经缩放变换后自动等比缩放。
+    /// **v0.5.0 对齐 Snow Shot**：<c>SnowCanvasSerialNumberStyle::strokeWidth</c> 默认 2.0。
+    /// </summary>
     private const double StrokeWidthPx = 2;
 
-    /// <summary>字号 = 直径 × 该比例（原图像素）。</summary>
-    private const double FontSizeRatio = 0.5;
+    /// <summary>
+    /// 字号（**原图像素**）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasSerialNumberStyle::fontSize</c> 默认 24.0。
+    ///
+    /// 旧实现用「直径 × 0.5」推导（直径 28 → 字号 14），与源码的绝对字号不是一回事：
+    /// 源码的 fontSize 是独立样式参数，不随徽章尺寸缩放。所以这里改成绝对常量。
+    /// </summary>
+    public const double DefaultFontSize = 24;
+
+    /// <summary>
+    /// 默认徽章直径（**原图像素**）。由源码 fontSize 24 反推：
+    /// 字号/直径 ≈ 0.6 时字形在圆内留出约 20% 的边距（旧比例 0.5 配 28 直径时边距更宽）。
+    /// 直径本身源码未给（它是几何参数而非样式参数），这里取能让 24 号字不出框的最小值。
+    /// </summary>
+    public const double DefaultDiameter = 40;
 
     private readonly long _number;
     private readonly double _centerX;
@@ -38,10 +54,12 @@ public sealed class SerialNumberAnnotation : Annotation
     private readonly BadgeShape _shape;
     private readonly Color _color;
     private readonly double _diameter;
+    private readonly double _fontSize;
 
     public SerialNumberAnnotation(
         long number, double centerX, double centerY,
-        BadgeShape shape, Color color, double diameter = 28)
+        BadgeShape shape, Color color, double diameter = DefaultDiameter,
+        double fontSize = DefaultFontSize)
     {
         _number = number;
         _centerX = centerX;
@@ -49,10 +67,18 @@ public sealed class SerialNumberAnnotation : Annotation
         _shape = shape;
         _color = color;
         _diameter = Math.Max(12, diameter);
+        // 字号独立于直径（源码口径）。下限 6：再小烘焙出来只是几个像素点。
+        _fontSize = double.IsNaN(fontSize) ? DefaultFontSize : Math.Max(6, fontSize);
     }
 
     /// <summary>该徽章的序号（编辑器靠它扫栈取 Max+1）。</summary>
     public long Number => _number;
+
+    /// <summary>徽章直径（原图像素，供验证读取）。</summary>
+    public double Diameter => _diameter;
+
+    /// <summary>字号（原图像素，供验证读取）。</summary>
+    public double FontSize => _fontSize;
 
     public override Rect Bounds => new(
         _centerX - _diameter / 2, _centerY - _diameter / 2, _diameter, _diameter);
@@ -121,7 +147,7 @@ public sealed class SerialNumberAnnotation : Annotation
         System.Globalization.CultureInfo.CurrentCulture,
         FlowDirection.LeftToRight,
         new Typeface("Microsoft YaHei"),
-        _diameter * FontSizeRatio,
+        _fontSize,
         solid ? Brushes.White : BrushOf(_color),
         1.0);
 

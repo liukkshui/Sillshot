@@ -24,21 +24,31 @@ public enum BracketOrientation
 /// </summary>
 public sealed class BracketAnnotation : Annotation
 {
-    /// <summary>描边宽度（原图像素）。</summary>
-    private const double StrokeWidthPx = 3;
+    /// <summary>
+    /// 描边宽度（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasBracketStyle::strokeWidth</c> 默认 2.0。
+    /// </summary>
+    private const double StrokeWidthPx = 2;
+
+    /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasBracketStyle::stroke</c> 默认 <c>#F5222D</c>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0xF5, 0x22, 0x2D);
 
     private readonly Rect _rect;
     private readonly BracketOrientation _orientation;
     private readonly Color _color;
     private readonly double _armRatio;
 
+    /// <param name="color">描边色；<c>null</c> 时用源码默认 <c>#F5222D</c>。</param>
     public BracketAnnotation(
-        Rect rect, BracketOrientation orientation, Color color,
+        Rect rect, BracketOrientation orientation, Color? color = null,
         double armRatio = BracketGeometry.DefaultArmRatio)
     {
         _rect = rect;
         _orientation = orientation;
-        _color = color;
+        _color = color ?? DefaultStrokeColor;
         _armRatio = armRatio;
     }
 

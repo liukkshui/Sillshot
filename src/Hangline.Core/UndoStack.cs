@@ -52,6 +52,47 @@ public sealed class UndoStack<T>
     }
 
     /// <summary>
+    /// 替换指定下标的一步（v0.5.0，为 Select 拖动移动设计）。
+    ///
+    /// 与 <see cref="Push"/> 的区别：这是**一次原子修改**，撤销时一步就回到替换前的状态，
+    /// 不会像「删除 + 新增」那样变成两步。拖动标注时只在松手时调用一次，拖动过程中的
+    /// 中间态走预览层，不进撤销栈。
+    ///
+    /// 会清空重做栈（与 Push 一致：撤销后再做新操作会让旧分支作废）。
+    /// 下标越界时不做任何改动并返回 false。
+    /// </summary>
+    /// <param name="index">要替换的下标（0 起）。</param>
+    /// <param name="item">替换后的新一步。</param>
+    /// <returns>替换是否发生。</returns>
+    public bool Replace(int index, T item)
+    {
+        if (index < 0 || index >= _applied.Count) return false;
+
+        _applied[index] = item;
+        _redo.Clear();
+        return true;
+    }
+
+    /// <summary>
+    /// 删除指定下标的一步（v0.5.0，为 Select 删除选中项设计）。
+    ///
+    /// 与 <see cref="Undo"/> 的区别：<see cref="Undo"/> 从尾部弹出并压入重做栈；
+    /// 本方法从中间移除且**不**进重做栈——删除操作本身作为一步新历史应由调用方
+    /// 另行记录，或直接作为不可撤销的编辑。
+    ///
+    /// 下标越界时不做任何改动并返回 false。
+    /// </summary>
+    public bool RemoveAt(int index)
+    {
+        if (index < 0 || index >= _applied.Count) return false;
+
+        _applied.RemoveAt(index);
+        _redo.Clear();
+        return true;
+    }
+
+    /// <summary>
+
     /// 撤销最后一步，返回被撤销的那一步；栈空时返回 <c>default</c> 且不做任何改动。
     /// </summary>
     public T? Undo()

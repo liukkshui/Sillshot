@@ -19,13 +19,23 @@ using Hangline.Core;
 /// </summary>
 public sealed class DistanceAnnotation : Annotation
 {
-    /// <summary>描边宽度（原图像素）。与其它标注的 3 像素一致。</summary>
-    private const double StrokeWidthPx = 3;
+    /// <summary>
+    /// 描边宽度（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasDistanceStyle::strokeWidth</c> 默认 2.0（旧值 3 是错的）。
+    /// </summary>
+    private const double StrokeWidthPx = 2;
 
     /// <summary>标签字号（原图像素）。</summary>
     private const double LabelFontSizePx = 16;
 
-    /// <summary>端点短横线的半长（原图像素）：让人一眼看出这是"量到这两点"。</summary>
+    /// <summary>
+    /// 端点短横线的半长（原图像素）。
+    ///
+    /// **v0.5.0 对齐说明**：源码 <c>SnowCanvasDistanceStyle::endpointStyle</c> 默认
+    /// <c>Bar</c>（垂直短横线），本项目画的正是垂直短横线，**语义已一致，无源码改动**。
+    /// 源码 <c>endpointScale</c> 默认 1.0；本常量 5 是「半长」，与线宽 2 的比例画出来
+    /// 就是 Bar 的观感，不另立枚举（枚举属阶段二 scope）。
+    /// </summary>
     private const double TickHalfLengthPx = 5;
 
     /// <summary>覆盖范围外扩量（简报指定 20px，给标签和端点让位）。</summary>
@@ -37,9 +47,15 @@ public sealed class DistanceAnnotation : Annotation
     private readonly DistanceUnit _unit;
     private readonly int _decimals;
 
+    /// <summary>
+    /// <paramref name="unit"/>：**v0.5.0 对齐 Snow Shot**，默认 <see cref="DistanceUnit.Cm"/>
+    /// （源码 <c>SnowCanvasDistanceStyle::unit</c>；旧值 <see cref="DistanceUnit.Px"/> 是错的）。
+    /// <paramref name="decimals"/>：源码 <c>decimalPlaces</c> 默认 0，所以这里默认 0
+    /// 而不是「按单位自动」的 -1。
+    /// </summary>
     public DistanceAnnotation(
         Point from, Point to, Color color,
-        DistanceUnit unit = DistanceUnit.Px, int decimals = -1)
+        DistanceUnit unit = DistanceUnit.Cm, int decimals = 0)
     {
         _from = from;
         _to = to;
@@ -199,8 +215,11 @@ public sealed class DistanceAnnotation : Annotation
 /// </summary>
 public sealed class AngleAnnotation : Annotation
 {
-    /// <summary>描边宽度（原图像素）。</summary>
-    private const double StrokeWidthPx = 3;
+    /// <summary>
+    /// 描边宽度（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasAngleStyle::strokeWidth</c> 默认 2.0（旧值 3 是错的）。
+    /// </summary>
+    private const double StrokeWidthPx = 2;
 
     /// <summary>标签字号（原图像素）。</summary>
     private const double LabelFontSizePx = 16;
@@ -218,9 +237,14 @@ public sealed class AngleAnnotation : Annotation
     private readonly AngleUnit _unit;
     private readonly int _decimals;
 
+    /// <summary>
+    /// <paramref name="unit"/>：源码默认 <see cref="AngleUnit.Degrees"/>（一致）。
+    /// <paramref name="decimals"/>：**v0.5.0 对齐 Snow Shot**，源码
+    /// <c>SnowCanvasAngleStyle::decimalPlaces</c> 默认 0（旧值 1 是错的）。
+    /// </summary>
     public AngleAnnotation(
         Point vertex, Point a, Point b, Color color,
-        AngleUnit unit = AngleUnit.Degrees, int decimals = 1)
+        AngleUnit unit = AngleUnit.Degrees, int decimals = 0)
     {
         _vertex = vertex;
         _a = a;

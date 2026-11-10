@@ -94,8 +94,16 @@ public partial class EditorOverlay : Window
     /// <summary>马赛克块大小（图像像素）。</summary>
     private const int MosaicBlock = 9;
 
-    /// <summary>画笔擦除的笔刷半径（图像像素）。比马赛克略大：擦除要"够得着"标注中心。</summary>
-    private const double PenEraserRadius = 18;
+    /// <summary>
+    /// 画笔擦除的笔刷**半径**（图像像素）。
+    ///
+    /// ⚠ 半径 vs 线宽：本项目的橡皮用「半径」建模，实际线宽恒为 <c>2 × 半径</c>
+    /// （见 <see cref="PenEraserAnnotation.Render"/> 与预览里的
+    /// <c>2 * PenEraserRadius * scale</c>）。源码 <c>SnowCanvasBrushEraserStyle::strokeWidth</c>
+    /// 是**线宽（直径）**口径，默认 30.0 —— 所以这块要对齐的半径是
+    /// <c>30 / 2 = 15</c>（旧值 18 对应线宽 36，是错的）。
+    /// </summary>
+    private const double PenEraserRadius = 15;
 
     /// <summary>画笔滤镜的笔刷半径（图像像素）。与马赛克同宽，覆盖范围看起来一致。</summary>
     private const double PenFilterRadius = 14;
@@ -106,8 +114,12 @@ public partial class EditorOverlay : Window
     /// </summary>
     private const double PenHighlightRadius = MosaicRadius;
 
-    /// <summary>滤镜强度（v0.4.1 Task 7）：**不做 UI，固定 0.6**（简报指定的取舍）。</summary>
-    private const double FilterStrength = 0.6;
+    /// <summary>
+    /// 滤镜强度（v0.4.1 Task 7）：**不做 UI，固定值**。
+    /// **v0.5.0 对齐 Snow Shot**：源码 <c>SnowCanvasFilterStyle::strength</c>
+    /// 默认 0.5（旧值 0.6 是错的）。
+    /// </summary>
+    private const double FilterStrength = 0.5;
 
     /// <summary>
     /// 测量类工具的最小有效长度（图像像素，v0.4.1 Task 9）。
@@ -137,14 +149,20 @@ public partial class EditorOverlay : Window
     /// 当前文字字号（v0.4.1 Task 8）：工具条 A- / A+ 调整，夹在
     /// <see cref="TextAnnotation.MinFontSize"/>~<see cref="TextAnnotation.MaxFontSize"/>。
     /// 只影响之后新输入的文字；已提交的文字各自记住自己的字号（撤销语义不变）。
+    ///
+    /// **v0.5.0 对齐 Snow Shot**：初值改为源码默认 30.0（旧值 20 是错的）。
     /// </summary>
-    private double _fontSize = 20;
+    private double _fontSize = TextAnnotation.DefaultFontSize;
 
     /// <summary>字号每次增减的步长。</summary>
     private const double FontSizeStep = 2;
 
-    /// <summary>序号徽章的直径（图像像素）。</summary>
-    private const double SerialDiameter = 28;
+    /// <summary>
+    /// 序号徽章的直径（图像像素）。**v0.5.0**：字号改为源码绝对值 24
+    /// （见 <see cref="SerialNumberAnnotation.DefaultFontSize"/>），直径随之放大到 40，
+    /// 否则 24 号字会顶出 28 直径的圆框（旧值 28 配的是「直径×0.5=14 号字」）。
+    /// </summary>
+    private const double SerialDiameter = SerialNumberAnnotation.DefaultDiameter;
 
     /// <summary>聚光灯/高亮的暗幕不透明度（0=不压暗，1=纯黑）。</summary>
     private const double SpotlightOpacity = 0.64;
@@ -152,10 +170,14 @@ public partial class EditorOverlay : Window
     /// <summary>
     /// 测距当前单位（v0.4.1 Task 9）：工具条的「单位」循环按钮轮换。
     /// 只走 <see cref="Measurement.UiDistanceUnits"/> 这 4 种（px/cm/mm/in）——
-    /// 其余 4 种（m/km/pt/ft）在 <see cref="Measurement"/> 里完整可用，但**不进 UI**。
+    /// 其余 5 种（m/km/µm/pt/ft）在 <see cref="Measurement"/> 里完整可用，但**不进 UI**。
     /// 只影响之后新画的测距；已提交的测距各自记住自己的单位（撤销语义不变）。
+    ///
+    /// **v0.5.0 对齐 Snow Shot**：源码 <c>SnowCanvasDistanceStyle::unit</c> 默认
+    /// <c>Cm</c>（旧值 <c>Px</c> 是错的）。⚠ 这让用户第一次拉测距线看到的是「厘米」
+    /// 而不是「像素」——刻意对齐源码的行为，不是 bug。
     /// </summary>
-    private DistanceUnit _distanceUnit = DistanceUnit.Px;
+    private DistanceUnit _distanceUnit = DistanceUnit.Cm;
 
     /// <summary>
     /// 测角的「第一段拖拽」结果（顶点 + 第一条臂），等第二段拖拽来了才成标注。
@@ -176,20 +198,42 @@ public partial class EditorOverlay : Window
     /// </summary>
     private const string DefaultWatermarkText = "仅供内部使用";
 
-    /// <summary>水印字号（原图像素）：够大能看清，又不至于一行只挤得下两三个字。</summary>
-    private const double WatermarkFontSize = 28;
+    /// <summary>
+    /// 水印颜色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasWatermarkConfig::color</c> 默认纯黑 <c>(0,0,0,255)</c>。
+    /// </summary>
+    private static readonly Color WatermarkColor = Color.FromRgb(0x00, 0x00, 0x00);
 
-    /// <summary>水印不透明度：淡淡一层，不遮挡图内容（用户还要看图）。</summary>
-    private const double WatermarkOpacity = 0.28;
+    /// <summary>
+    /// 水印字号（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasWatermarkConfig::fontSize</c> 默认 16.0（旧值 28 是错的）。
+    /// </summary>
+    private const double WatermarkFontSize = 16;
 
-    /// <summary>水印横向间距（原图像素）。28 号字约 6 个字宽 ≈ 170px。</summary>
-    private const double WatermarkStepX = 200;
+    /// <summary>
+    /// 水印不透明度。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasWatermarkConfig::opacity</c> 默认 0.16（旧值 0.28 是错的）。
+    /// </summary>
+    private const double WatermarkOpacity = 0.16;
 
-    /// <summary>水印纵向间距（原图像素）。比横向小：行间错位后才不会撞在一起。</summary>
-    private const double WatermarkStepY = 120;
+    /// <summary>
+    /// 水印横向间距（原图像素）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasWatermarkConfig::gap</c> 默认 56.0（单一 gap，旧值 200 是错的）。
+    /// </summary>
+    private const double WatermarkStepX = 56;
 
-    /// <summary>水印斜向角度：截图工具常见的 -45°（自左上向右下）。</summary>
-    private const double WatermarkAngle = -45;
+    /// <summary>
+    /// 水印纵向间距（原图像素）。源码 <c>gap</c> 是单一值，横向纵向同取 56
+    /// （旧值 120 是错的）。落点数受 <see cref="WatermarkAnnotation.MaxTiles"/>
+    /// 的 400 上限保护，小间距不会把图糊死。
+    /// </summary>
+    private const double WatermarkStepY = 56;
+
+    /// <summary>
+    /// 水印斜向角度（度）。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasWatermarkConfig::angle</c> 默认 30.0（旧值 -45 是错的）。
+    /// </summary>
+    private const double WatermarkAngle = 30;
 
     /// <summary>放大镜半径下限（原图像素）：太小镜片里挤不下内容。</summary>
     private const double MinMagnifierRadius = MagnifierAnnotation.MinRadius;
@@ -934,7 +978,9 @@ public partial class EditorOverlay : Window
                 PushIfMeaningful(new BubbleAnnotation(
                     body,
                     new Point(body.X + body.Width / 2, body.Y + body.Height + tailLength),
-                    _color));
+                    // **v0.5.0 对齐 Snow Shot**：源码 SnowCanvasSpeechBubbleStyle::stroke
+                    // 默认 #216BA5。这里显式传，不跟随当前画笔色（与源码一致）。
+                    BubbleAnnotation.DefaultStrokeColor));
                 break;
             }
 
@@ -1065,7 +1111,9 @@ public partial class EditorOverlay : Window
     {
         _annotations.Push(new WatermarkAnnotation(
             DefaultWatermarkText,
-            _color,
+            // **v0.5.0 对齐 Snow Shot**：源码 SnowCanvasWatermarkConfig::color 默认
+            // 纯黑 (0,0,0,255)。水印不跟随当前画笔色——它是"盖章"性质，不是"画"。
+            WatermarkColor,
             WatermarkFontSize,
             WatermarkOpacity,
             WatermarkStepX,

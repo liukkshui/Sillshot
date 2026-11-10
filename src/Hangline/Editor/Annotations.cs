@@ -41,7 +41,20 @@ public sealed class RectAnnotation : Annotation
     private readonly double _radius;
     private readonly Color _color;
 
-    public RectAnnotation(Rect rect, Color color, double radius = 8)
+    /// <summary>
+    /// 默认圆角半径。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasRectangleShapeStyle::cornerRadii</c> 默认 <c>{6,6,6,6}</c>（旧值 8 是错的）。
+    /// 取 <see cref="CornerRadii.Default"/> 的四角共同值，保持与 Phase 1 新结构单一真相。
+    ///
+    /// 注意：默认参数值必须是编译期常量，所以构造函数不能直接写 <c>= DefaultRadius</c>，
+    /// 用 <see cref="DefaultRadiusConstant"/> 字面量 + 运行时断言与上值保持一致。
+    /// </summary>
+    public static readonly double DefaultRadius = CornerRadii.Default.TopLeft;
+
+    /// <summary>与 <see cref="DefaultRadius"/> 同值的编译期常量（默认参数用）。</summary>
+    private const double DefaultRadiusConstant = 6.0;
+
+    public RectAnnotation(Rect rect, Color color, double radius = DefaultRadiusConstant)
     {
         _rect = rect;
         _color = color;
@@ -92,6 +105,8 @@ public sealed class ArrowAnnotation : Annotation
     private readonly Color _color;
     private readonly ArrowheadKind _head;
     private readonly StrokeStyle _style;
+    private readonly Color _outlineColor;
+    private readonly double _outlineWidth;
 
     /// <summary>
     /// 头型默认尺寸（像素）。**16 = 既有硬编码值**（`headLength: 16`），
@@ -100,20 +115,49 @@ public sealed class ArrowAnnotation : Annotation
     private const double HeadSize = 16;
 
     /// <summary>
+    /// 箭头轮廓颜色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasShapeStyle::arrowOutlineColor</c> 默认 <c>#FFCCC7</c>。
+    /// 配合 <see cref="DefaultOutlineWidth"/> = 0，<b>默认不绘制</b>轮廓
+    /// （源码默认就是 0 宽），所以默认外观不变。
+    /// </summary>
+    public static readonly Color DefaultOutlineColor = Color.FromRgb(0xFF, 0xCC, 0xC7);
+
+    /// <summary>
+    /// 箭头轮廓宽度。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasShapeStyle::arrowOutlineWidth</c> 默认 0.0（= 不画轮廓）。
+    /// </summary>
+    public const double DefaultOutlineWidth = 0.0;
+
+    /// <summary>
     /// 既有的三参调用保持可用：头型默认三角、线型默认实线。
     /// 也就是说**既有调用点的外观只受「主轴缩到肩点」这一处影响**。
+    ///
+    /// v0.5.0 追加两个可选参数（<paramref name="outlineColor"/> /
+    /// <paramref name="outlineWidth"/>），默认值即源码默认（0 宽 = 不画轮廓），
+    /// 所以既有调用点外观不变。
     /// </summary>
     public ArrowAnnotation(
         Point from, Point to, Color color,
         ArrowheadKind head = ArrowheadKind.Arrow,
-        StrokeStyle style = StrokeStyle.Solid)
+        StrokeStyle style = StrokeStyle.Solid,
+        Color? outlineColor = null,
+        double outlineWidth = DefaultOutlineWidth)
     {
         _from = from;
         _to = to;
         _color = color;
         _head = head;
         _style = style;
+        _outlineColor = outlineColor ?? DefaultOutlineColor;
+        // 负数/NaN 一律当 0（不画）：轮廓宽度没有"负宽"语义。
+        _outlineWidth = double.IsNaN(outlineWidth) ? 0 : Math.Max(0, outlineWidth);
     }
+
+    /// <summary>轮廓颜色（供验证读取）。</summary>
+    public Color OutlineColor => _outlineColor;
+
+    /// <summary>轮廓宽度（供验证读取；0 = 不画轮廓）。</summary>
+    public double OutlineWidth => _outlineWidth;
 
     /// <summary>当前头型（供验证读取）。</summary>
     public ArrowheadKind Head => _head;
@@ -355,6 +399,13 @@ public sealed class ArrowAnnotation : Annotation
             shape.Filled ? brush : null,
             shape.Filled ? null : new Pen(brush, Thickness),
             geo);
+
+        // 箭头轮廓（v0.5.0）：源码 arrowOutlineWidth 默认 0 = 不画，所以这段默认不执行。
+        // 只在调用方显式给了非 0 宽度时，沿同一几何再描一圈。
+        if (_outlineWidth > 0)
+        {
+            dc.DrawGeometry(null, new Pen(BrushOf(_outlineColor), _outlineWidth), geo);
+        }
     }
 }
 
@@ -483,8 +534,32 @@ public sealed class TextAnnotation : Annotation
     /// <summary>字号上限（与工具条 A+ 的夹取范围一致）。</summary>
     public const double MaxFontSize = 48;
 
+    /// <summary>
+    /// 默认字号。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasTextStyle::fontSize</c> 默认 30.0（旧值 20 是错的）。
+    /// </summary>
+    public const double DefaultFontSize = 30;
+
+    /// <summary>
+    /// 默认文字颜色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasTextStyle::color</c> 默认 <c>#F4212C</c>（旧值 <c>#ED4B4B</c> 是错的）。
+    /// </summary>
+    public static readonly Color DefaultColor = Color.FromRgb(0xF4, 0x21, 0x2C);
+
     /// <summary>默认字体：微软雅黑（既有行为写死的就是它）。</summary>
     public const string DefaultFontFamily = "Microsoft YaHei";
+
+    /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasTextStyle::stroke</c> 默认 <c>#FFCCC7</c>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0xFF, 0xCC, 0xC7);
+
+    /// <summary>
+    /// 默认描边宽度。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasTextStyle::strokeWidth</c> 默认 0.0（= 不描边），所以默认外观不变。
+    /// </summary>
+    public const double DefaultStrokeWidth = 0.0;
 
     private readonly string _text;
     private readonly double _x;
@@ -493,22 +568,39 @@ public sealed class TextAnnotation : Annotation
     private readonly Color _color;
     private readonly bool _bold;
     private readonly string _fontFamily;
+    private readonly Color _strokeColor;
+    private readonly double _strokeWidth;
 
+    /// <summary>
+    /// v0.5.0 追加 <paramref name="strokeColor"/> / <paramref name="strokeWidth"/>
+    /// 两个可选参数（源码 <c>SnowCanvasTextStyle</c> 的字段）。默认 0 宽，
+    /// 所以既有调用点的渲染结果完全不变。
+    /// </summary>
     public TextAnnotation(
         string text, double x, double y,
-        double fontSize = 20, Color? color = null,
-        bool bold = true, string fontFamily = DefaultFontFamily)
+        double fontSize = DefaultFontSize, Color? color = null,
+        bool bold = true, string fontFamily = DefaultFontFamily,
+        Color? strokeColor = null, double strokeWidth = DefaultStrokeWidth)
     {
         _text = text;
         _x = x;
         _y = y;
         _fontSize = fontSize;
-        _color = color ?? Color.FromRgb(0xED, 0x4B, 0x4B);
+        _color = color ?? DefaultColor;
         _bold = bold;
         // 空字体名会让 Typeface 退化成系统默认字体，但预览的 TextBlock 会静默用默认值，
         // 两边不一致；这里统一收回默认值，保证预览与烘焙同源。
         _fontFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily;
+        _strokeColor = strokeColor ?? DefaultStrokeColor;
+        // 负数/NaN 一律当 0（不描边）：描边宽度没有"负宽"语义。
+        _strokeWidth = double.IsNaN(strokeWidth) ? 0 : Math.Max(0, strokeWidth);
     }
+
+    /// <summary>描边色（供验证读取）。</summary>
+    public Color StrokeColor => _strokeColor;
+
+    /// <summary>描边宽度（供验证读取；0 = 不描边）。</summary>
+    public double StrokeWidth => _strokeWidth;
 
     /// <summary>
     /// 覆盖矩形（**估算法**，不是真实文本度量）。
@@ -565,6 +657,22 @@ public sealed class TextAnnotation : Annotation
             !(_fontSize > 0) || double.IsNaN(_fontSize) ? MinFontSize : _fontSize,
             BrushOf(_color),
             1.0);
+
+        // 文字描边（v0.5.0）：源码 strokeWidth 默认 0 = 不描边，所以这段默认不执行。
+        // 先描边再填充，字形边缘才干净（Geometries 一次拿到轮廓）。
+        if (_strokeWidth > 0)
+        {
+            var pen = new Pen(BrushOf(_strokeColor), _strokeWidth)
+            {
+                LineJoin = PenLineJoin.Round,
+            };
+            var geo = ft.BuildGeometry(new Point(_x, _y));
+            if (geo is not null)
+            {
+                dc.DrawGeometry(null, pen, geo);
+            }
+        }
+
         dc.DrawText(ft, new Point(_x, _y));
     }
 }

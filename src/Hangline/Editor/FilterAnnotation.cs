@@ -24,7 +24,7 @@ public abstract class FilterAnnotation : Annotation
     /// <summary>本标注选择的滤镜种类。</summary>
     public FilterKind Kind { get; }
 
-    /// <summary>滤镜强度（0..1）。本项目固定 0.6，不做 UI。</summary>
+    /// <summary>滤镜强度（0..1）。**v0.5.0 对齐 Snow Shot**：源码默认 0.5。</summary>
     public double Strength { get; }
 
     protected FilterAnnotation(FilterKind kind, double strength)

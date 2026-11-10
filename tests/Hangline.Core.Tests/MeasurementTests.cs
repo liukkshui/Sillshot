@@ -267,6 +267,151 @@ public class MeasurementTests
         Assert.False(double.IsNaN(nan.X) || double.IsNaN(nan.Y));
     }
 
+    // ---------------- 第 9 种单位：微米（v0.5.0） ----------------
+
+    [Fact]
+    public void UmIsTheTwentyFiveThousandFourHundredthOfAPixelRatio()
+    {
+        // 1 in = 96 px = 2.54 cm = 25400 µm，所以 96 px = 25400 µm。
+        Assert.Equal(25400.0, Measurement.Convert(96, DistanceUnit.Um), 1e-9);
+        // 反方向：1 µm = 96/25400 px ≈ 0.0037795 px（比 1 px 小三个数量级，别写成 25400/96）。
+        Assert.Equal(96.0 / 25400.0, Measurement.PixelsPerUnit(DistanceUnit.Um), 1e-15);
+    }
+
+    [Fact]
+    public void UmStaysConsistentWithMillimetre()
+    {
+        // 1 mm = 1000 µm，两条换算路径必须互相印证（否则说明中间量写错了量级）。
+        var viaUm = Measurement.Convert(96, DistanceUnit.Um);
+        var viaMm = Measurement.Convert(96, DistanceUnit.Mm);
+        Assert.Equal(viaMm * 1000.0, viaUm, 1e-9);
+    }
+
+    [Fact]
+    public void UmHasItsOwnLabel()
+    {
+        // 微米的国际符号是 µm；UI 只显示短名，不能和 mm 撞车。
+        Assert.Equal("µm", Measurement.UnitLabel(DistanceUnit.Um));
+        Assert.NotEqual(Measurement.UnitLabel(DistanceUnit.Mm), Measurement.UnitLabel(DistanceUnit.Um));
+        // 物理单位默认 2 位小数（与 cm / mm 一致）。
+        Assert.Equal("25400.00 µm", Measurement.DistanceLabel(96, DistanceUnit.Um));
+    }
+
+    [Fact]
+    public void UmIsNotPartOfTheUiCycle()
+    {
+        // UI 循环仍是 4 种（px / cm / mm / in）——加第 9 种单位不改变工具条按钮的点击次数。
+        Assert.DoesNotContain(DistanceUnit.Um, Measurement.UiDistanceUnits);
+        Assert.Equal(4, Measurement.UiDistanceUnits.Count);
+    }
+
+    // ---------------- 测角类型：内角 / 有向角（v0.5.0） ----------------
+
+    [Fact]
+    public void InteriorAngleMatchesTheExistingAngleMethod()
+    {
+        // AngleType.Interior 的语义必须与 AngleDegrees 完全一致（它就是内角），
+        // 否则"补一个重载"就变成了引入第二个真相。
+        var cases = new[]
+        {
+            (new Vec2(0, 0), new Vec2(10, 0), new Vec2(0, 10)),      // 直角
+            (new Vec2(0, 0), new Vec2(10, 0), new Vec2(-10, 10)),    // 钝角
+            (new Vec2(0, 0), new Vec2(10, 0), new Vec2(-10, 0)),     // 平角
+            (new Vec2(0, 0), new Vec2(10, 0), new Vec2(20, 0)),      // 共线同向
+            (new Vec2(3, 4), new Vec2(9, 4), new Vec2(3, 10)),       // 平移
+        };
+
+        foreach (var (vertex, a, b) in cases)
+        {
+            Assert.Equal(
+                Measurement.AngleDegrees(vertex, a, b),
+                Measurement.AngleByType(vertex, a, b, AngleType.Interior));
+        }
+    }
+
+    [Fact]
+    public void RightAngleIsNinetyForBothTypes()
+    {
+        // 直角在没有方向歧义的情形下两种类型都应是 90。
+        Assert.Equal(90.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(0, 10), AngleType.Interior), 1e-9);
+        Assert.Equal(90.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(0, 10), AngleType.Directed), 1e-9);
+    }
+
+    [Fact]
+    public void DirectedAngleKeepsTheCounterClockwiseQuarterTurn()
+    {
+        // 从 a=(10,0) 逆时针转到 b=(0,-10)：数学上是 270°（不是 -90°）。
+        // 内角只看到 90，有向角必须报告 270 —— 这就是两种类型的全部区别。
+        var vertex = new Vec2(0, 0);
+        var a = new Vec2(10, 0);
+        var b = new Vec2(0, -10);
+
+        Assert.Equal(90.0, Measurement.AngleByType(vertex, a, b, AngleType.Interior), 1e-9);
+        Assert.Equal(270.0, Measurement.AngleByType(vertex, a, b, AngleType.Directed), 1e-9);
+
+        // 交换两臂 → 有向角取补（90°），内角不变。
+        Assert.Equal(90.0, Measurement.AngleByType(vertex, b, a, AngleType.Directed), 1e-9);
+        Assert.Equal(90.0, Measurement.AngleByType(vertex, b, a, AngleType.Interior), 1e-9);
+    }
+
+    [Fact]
+    public void DirectedAngleIsZeroForCollinearSameDirection()
+    {
+        // 共线同向：两个类型都是 0。
+        Assert.Equal(0.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(20, 0), AngleType.Interior), 1e-9);
+        Assert.Equal(0.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(20, 0), AngleType.Directed), 1e-9);
+        // 共线反向：内角 180，有向角 180（不是 0，也不是 360）。
+        Assert.Equal(180.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(-10, 0), AngleType.Interior), 1e-9);
+        Assert.Equal(180.0, Measurement.AngleByType(
+            new Vec2(0, 0), new Vec2(10, 0), new Vec2(-10, 0), AngleType.Directed), 1e-9);
+    }
+
+    [Fact]
+    public void DirectedAngleStaysWithinZeroToThreeSixty()
+    {
+        // 扫一整圈：值域必须是 [0, 360)，既不能出现负数也不能等于 360（那是 0 的别名）。
+        for (var i = 0; i < 360; i++)
+        {
+            var rad = i * Math.PI / 180.0;
+            var deg = Measurement.AngleByType(
+                new Vec2(7, 7),
+                new Vec2(7 + Math.Cos(0), 7 + Math.Sin(0)),
+                new Vec2(7 + Math.Cos(rad), 7 + Math.Sin(rad)),
+                AngleType.Directed);
+            Assert.InRange(deg, 0.0, 360.0);
+            Assert.True(deg < 360.0, $"{i}° 方向算出 {deg}，应严格小于 360");
+        }
+    }
+
+    [Fact]
+    public void DegenerateArmsReturnZeroForBothTypes()
+    {
+        // 任一臂长度为 0（含 NaN 坐标）→ 0，且不能是 NaN：标签会显示成 "NaN°"。
+        foreach (var type in Enum.GetValues<AngleType>())
+        {
+            var aZero = Measurement.AngleByType(
+                new Vec2(0, 0), new Vec2(0, 0), new Vec2(10, 0), type);
+            var bZero = Measurement.AngleByType(
+                new Vec2(0, 0), new Vec2(10, 0), new Vec2(0, 0), type);
+            var bothZero = Measurement.AngleByType(
+                new Vec2(3, 4), new Vec2(3, 4), new Vec2(3, 4), type);
+            var nanArm = Measurement.AngleByType(
+                new Vec2(0, 0), new Vec2(double.NaN, 0), new Vec2(10, 0), type);
+
+            Assert.Equal(0.0, aZero);
+            Assert.Equal(0.0, bZero);
+            Assert.Equal(0.0, bothZero);
+            Assert.Equal(0.0, nanArm);
+            Assert.False(double.IsNaN(aZero) || double.IsNaN(bZero) ||
+                         double.IsNaN(bothZero) || double.IsNaN(nanArm));
+        }
+    }
+
     // ---------------- UI 单位循环 ----------------
 
     [Fact]

@@ -33,9 +33,18 @@ public sealed class ShapeAnnotation : Annotation
     private readonly double _strokeWidth;
     private readonly double _cornerRadius;
 
+    /// <summary>
+    /// 默认圆角。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasRectangleShapeStyle::cornerRadii</c> 默认 <c>{6,6,6,6}</c>（旧值 8 是错的）。
+    /// </summary>
+    public static readonly double DefaultCornerRadius = CornerRadii.Default.TopLeft;
+
+    /// <summary>默认参数的编译期常量（默认参数值不能引用静态只读字段）。</summary>
+    private const double DefaultCornerRadiusConstant = 6.0;
+
     public ShapeAnnotation(
         Rect rect, ShapeKind kind, Color stroke,
-        Color? fill = null, double strokeWidth = 3, double cornerRadius = 8)
+        Color? fill = null, double strokeWidth = 2, double cornerRadius = DefaultCornerRadiusConstant)
     {
         _rect = rect;
         _kind = kind;

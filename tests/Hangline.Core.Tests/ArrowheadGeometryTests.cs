@@ -151,10 +151,13 @@ public class ArrowheadGeometryTests
     }
 
     [Fact]
-    public void PlaceholderKindsDegradeToArrow()
+    public void FormerPlaceholdersNowRenderTheirOwnGeometry()
     {
-        // 本任务只做 6 种头型，其余枚举占位必须退化成 Arrow（填充三角），
-        // 绝不允许占位头型画出空几何——那会让用户以为箭头消失了。
+        // v0.5.0 起这 8 个头型**不再是占位**，各自画出真实几何。
+        //
+        // 这里替换掉旧的 PlaceholderKindsDegradeToArrow：那条断言描述的是 v0.4.1 的
+        // 已知缺陷（占位头型一律退化成三角），v0.5.0 修掉它之后旧断言就不再成立。
+        // 保留的核心不变量是「不画空几何」——那会让用户以为箭头消失了。
         foreach (var kind in new[]
                  {
                      ArrowheadKind.CircleOutline, ArrowheadKind.DiamondOutline,
@@ -164,10 +167,22 @@ public class ArrowheadGeometryTests
                  })
         {
             var h = ArrowheadGeometry.Head(0, 0, 100, 0, kind, 16);
-            Assert.Equal(3, h.Points.Count);
-            Assert.True(h.Filled, $"占位头型 {kind} 应退化成填充三角");
-            Assert.Equal(100, h.Points[0].X, 3);
+
+            // 圆类没有 Points（用 CircleDiameter 表达），其余必须有多边形/折线点
+            var hasGeometry = h.Points.Count > 0 || h.IsCircle;
+            Assert.True(hasGeometry, $"{kind} 不应画出空几何");
         }
+    }
+
+    [Fact]
+    public void UndefinedKindStillDegradesToArrow()
+    {
+        // 真正的脏数据（越界数值）仍然要退化，不能让编辑器崩掉
+        var h = ArrowheadGeometry.Head(0, 0, 100, 0, (ArrowheadKind)999, 16);
+
+        Assert.Equal(3, h.Points.Count);
+        Assert.True(h.Filled);
+        Assert.Equal(100, h.Points[0].X, 3);
     }
 
     [Fact]

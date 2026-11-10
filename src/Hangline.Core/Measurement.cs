@@ -1,6 +1,6 @@
 namespace Hangline.Core;
 
-/// <summary>测距单位（对应 Snow Shot 的 8 种）。</summary>
+/// <summary>测距单位（对应 Snow Shot 的 9 种；v0.5.0 补入 <see cref="Um"/>）。</summary>
 public enum DistanceUnit
 {
     Px,
@@ -8,6 +8,10 @@ public enum DistanceUnit
     M,
     Km,
     Mm,
+
+    /// <summary>微米：1 mm = 1000 µm，1 in = 25400 µm（v0.5.0 新增，第 9 种）。</summary>
+    Um,
+
     Pt,
     In,
     Ft,
@@ -18,6 +22,22 @@ public enum AngleUnit
 {
     Degrees,
     Radians,
+}
+
+/// <summary>
+/// 测角类型：有向角（0~360）还是内角（0~180），对应 Snow Shot 的 Directed/Interior。
+///
+/// 两者的区别只在**超过 180° 的那半边**：两条臂"之间的夹角"永远取小的那个（内角），
+/// 而"从第一条臂转到第二条臂"是有方向的，转了四分之三圈就该读 270° 而不是 90°。
+/// 标注里画角度默认用内角；需要表达"这个角是往哪边转的"时才用有向角。
+/// </summary>
+public enum AngleType
+{
+    /// <summary>有向角：从 vertex→a 逆时针转到 vertex→b，值域 [0, 360)。</summary>
+    Directed,
+
+    /// <summary>内角：两条臂之间较小的那个角，值域 [0, 180]，与 <see cref="Measurement.AngleDegrees"/> 一致。</summary>
+    Interior,
 }
 
 /// <summary>
@@ -65,6 +85,9 @@ public static class Measurement
     /// <summary>1 厘米 = 10 毫米。</summary>
     private const double MmPerCm = 10;
 
+    /// <summary>1 毫米 = 1000 微米（v0.5.0 新增的 <see cref="DistanceUnit.Um"/> 用它）。</summary>
+    private const double UmPerMm = 1000;
+
     /// <summary>1 米 = 100 厘米。</summary>
     private const double CmPerM = 100;
 
@@ -83,9 +106,9 @@ public static class Measurement
     /// <summary>
     /// 测距 UI 只轮换这 4 种单位（px / cm / mm / in）。
     ///
-    /// 其余 4 种（m / km / pt / ft）留在 <see cref="Convert"/> / <see cref="DistanceLabel"/>
-    /// 的完整能力里但**不进 UI**——工具条只有一个循环按钮，塞 8 种要连点 7 次才回来，
-    /// 而这 4 种在截图量尺寸的场景里几乎用不到（简报指定的取舍）。
+    /// 其余 5 种（m / km / µm / pt / ft）留在 <see cref="Convert"/> / <see cref="DistanceLabel"/>
+    /// 的完整能力里但**不进 UI**——工具条只有一个循环按钮，塞 9 种要连点 8 次才回来，
+    /// 而这 5 种在截图量尺寸的场景里几乎用不到（简报指定的取舍）。
     /// </summary>
     public static readonly IReadOnlyList<DistanceUnit> UiDistanceUnits = new[]
     {
@@ -108,6 +131,7 @@ public static class Measurement
         // 所以统一走 CmPerUnit 这一个中间量，乘法只有一处。
         DistanceUnit.Cm => CmPerUnit(DistanceUnit.Cm) * Dpi / CmPerInch,          // 96/2.54
         DistanceUnit.Mm => CmPerUnit(DistanceUnit.Mm) * Dpi / CmPerInch,          // 96/25.4
+        DistanceUnit.Um => CmPerUnit(DistanceUnit.Um) * Dpi / CmPerInch,          // 96/25400
         DistanceUnit.M => CmPerUnit(DistanceUnit.M) * Dpi / CmPerInch,            // 9600/2.54
         DistanceUnit.Km => CmPerUnit(DistanceUnit.Km) * Dpi / CmPerInch,          // 9600000/2.54
         _ => 1.0,
@@ -117,9 +141,10 @@ public static class Measurement
     private static double CmPerUnit(DistanceUnit unit) => unit switch
     {
         DistanceUnit.Cm => 1.0,
-        DistanceUnit.Mm => 1.0 / MmPerCm,          // 0.1
-        DistanceUnit.M => CmPerM,                  // 100
-        DistanceUnit.Km => CmPerM * MPerKm,        // 100000
+        DistanceUnit.Mm => 1.0 / MmPerCm,                    // 0.1
+        DistanceUnit.Um => 1.0 / (MmPerCm * UmPerMm),        // 1e-4 厘米（1 µm = 0.0001 cm）
+        DistanceUnit.M => CmPerM,                            // 100
+        DistanceUnit.Km => CmPerM * MPerKm,                  // 100000
         _ => 1.0,
     };
 
@@ -146,7 +171,7 @@ public static class Measurement
         return double.IsFinite(d) ? d : 0;
     }
 
-    /// <summary>单位的中文短名（`px / cm / m / km / mm / pt / in / ft`）。</summary>
+    /// <summary>单位的中文短名（`px / cm / m / km / mm / µm / pt / in / ft`）。</summary>
     public static string UnitLabel(DistanceUnit unit) => unit switch
     {
         DistanceUnit.Px => "px",
@@ -154,6 +179,7 @@ public static class Measurement
         DistanceUnit.M => "m",
         DistanceUnit.Km => "km",
         DistanceUnit.Mm => "mm",
+        DistanceUnit.Um => "µm",
         DistanceUnit.Pt => "pt",
         DistanceUnit.In => "in",
         DistanceUnit.Ft => "ft",
@@ -208,6 +234,48 @@ public static class Measurement
         // 简报的硬性要求：浮点误差可能算出 180.0000001，
         // 不夹会造出「180.1°」这种荒谬标签。
         return Math.Clamp(degrees, 0.0, 180.0);
+    }
+
+    /// <summary>
+    /// 按类型计算三点夹角（v0.5.0）。
+    ///
+    /// <see cref="AngleType.Interior"/> 与 <see cref="AngleDegrees"/> 完全一致（0~180 的内角）；
+    /// <see cref="AngleType.Directed"/> 返回从 <paramref name="a"/> 到 <paramref name="b"/>
+    /// 的**逆时针有向角**，范围 [0, 360)。
+    ///
+    /// 对应 Snow Shot 的 <c>SnowCanvasAngleType{ Directed, Interior }</c>。
+    /// </summary>
+    public static double AngleByType(Vec2 vertex, Vec2 a, Vec2 b, AngleType type)
+    {
+        if (type == AngleType.Interior) return AngleDegrees(vertex, a, b);
+
+        var ax = a.X - vertex.X;
+        var ay = a.Y - vertex.Y;
+        var bx = b.X - vertex.X;
+        var by = b.Y - vertex.Y;
+
+        if (!double.IsFinite(ax) || !double.IsFinite(ay) ||
+            !double.IsFinite(bx) || !double.IsFinite(by)) return 0;
+
+        var lenA = Math.Sqrt(ax * ax + ay * ay);
+        var lenB = Math.Sqrt(bx * bx + by * by);
+        if (lenA < 1e-9 || lenB < 1e-9) return 0;
+
+        // 有向角 = 从第一条臂「转到」第二条臂的角度：thetaB − thetaA。
+        // 差值取反（thetaA − thetaB）会得到"反方向转过去"的角度——直角时两者都是 90
+        // 看不出差别，但转四分之三圈时一个给 270、一个给 90，语义完全不同。
+        var thetaA = Math.Atan2(ay, ax);
+        var thetaB = Math.Atan2(by, bx);
+        var degrees = (thetaB - thetaA) * 180.0 / Math.PI;
+
+        // 归一化到 [0, 360)
+        degrees %= 360.0;
+        if (degrees < 0) degrees += 360.0;
+
+        // 浮点误差可能得到 360.0（例如 359.99999999999994 加不上去、或正好 360），
+        // 收回到 0：360° 与 0° 是同一个方向，值域上只能留一个。
+        if (degrees >= 360.0) degrees = 0;
+        return degrees;
     }
 
     /// <summary>格式化角度标签，例：`"90.0°"`、`"1.57 rad"`。</summary>
