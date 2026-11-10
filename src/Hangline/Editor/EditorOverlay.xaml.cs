@@ -153,6 +153,13 @@ public partial class EditorOverlay : Window
     /// </summary>
     private StrokeStyle _strokeStyle = StrokeStyle.Solid;
 
+    /// <summary>
+    /// 当前箭头形态（v0.5.0）：直线 / 曲线 / 折线，工具条「形态」按钮的二级菜单切换。
+    /// 与头型、线型是两个独立维度——曲线箭头也可以带菱形头。
+    /// 只影响之后新画的箭头。
+    /// </summary>
+    private ArrowType _arrowType = ArrowType.Straight;
+
     // ---------------- v0.5.0 阶段四：Select 选中工具的状态 ----------------
 
     /// <summary>
@@ -419,7 +426,9 @@ public partial class EditorOverlay : Window
         SetToolButton(ToolShape, tool == EditorTool.Shape);
         SetToolButton(ToolEllipse, tool == EditorTool.Ellipse);
         SetToolButton(ToolDiamond, tool == EditorTool.Diamond);
-        SetToolButton(ToolBubble, tool == EditorTool.Bubble);
+        // v0.5.0：气泡的两个样式合并到一个按钮下。任一样式被选中时，
+        // 那个合并按钮都要高亮，否则用户看不到"当前在用气泡工具"。
+        SetToolButton(ToolBubbleMenu, tool is EditorTool.Bubble or EditorTool.ChatBubble);
         SetToolButton(ToolHighlight, tool == EditorTool.Highlight);
         SetToolButton(ToolSpotlight, tool == EditorTool.Spotlight);
         SetToolButton(ToolRectEraser, tool == EditorTool.RectEraser);
@@ -529,32 +538,11 @@ public partial class EditorOverlay : Window
         _ => "实线",        // Solid 与未知值都当实线
     };
 
-    /// <summary>头型按钮上的单字字形：一眼能看出当前是哪一类。</summary>
-    private static string ArrowheadGlyph(ArrowheadKind kind) => kind switch
-    {
-        ArrowheadKind.Arrow => "➤",
-        ArrowheadKind.Triangle => "▲",
-        ArrowheadKind.TriangleOutline => "△",
-        ArrowheadKind.Bar => "▬",
-        ArrowheadKind.Dot => "•",
-        ArrowheadKind.Circle => "●",
-        ArrowheadKind.Diamond => "◆",
-        _ => "➤",
-    };
-
-    /// <summary>线型按钮上的单字字形。</summary>
-    private static string StrokeStyleGlyph(StrokeStyle style) => style switch
-    {
-        StrokeStyle.Dashed => "┄",
-        StrokeStyle.Dotted => "⋯",
-        _ => "━",
-    };
-
-    private void OnCycleArrowhead(object sender, RoutedEventArgs e) =>
-        SelectArrowhead(NextArrowhead(_arrowhead));
-
-    private void OnCycleStrokeStyle(object sender, RoutedEventArgs e) =>
-        SelectStrokeStyle(NextStrokeStyle(_strokeStyle));
+    // v0.5.0：工具条改成矢量图标 + 二级菜单后，原来那两个「单字字形」方法
+    // （ArrowheadGlyph / StrokeStyleGlyph）与循环点击处理器（OnCycleArrowhead /
+    // OnCycleStrokeStyle）已经没有任何调用点，删掉以免误以为还在用。
+    // 注意 NextArrowhead / NextStrokeStyle 要留着：它们的纯循环逻辑有单元测试覆盖，
+    // 而且菜单外的键盘快捷操作将来可能还用得上。
 
     /// <summary>下一个头型（纯循环，末尾回到开头）。</summary>
     internal static ArrowheadKind NextArrowhead(ArrowheadKind current)
@@ -577,16 +565,178 @@ public partial class EditorOverlay : Window
     {
         // 占位头型收归成 Arrow：按钮永远只显示真实支持的 8 种之一，不谎报能力。
         _arrowhead = ArrowheadGeometry.Normalize(kind);
-        BtnArrowhead.Content = ArrowheadGlyph(_arrowhead);
-        BtnArrowhead.ToolTip = $"箭头头型：{ArrowheadName(_arrowhead)}（点击切换）";
+        // v0.5.0 起按钮是纯图标（Content 由 XAML 里的 Path 提供），不再往 Content 塞字形，
+        // 否则会把 Path 顶掉、按钮变成一个孤零零的字符。状态只体现在 ToolTip 与菜单勾选。
+        BtnArrowhead.ToolTip = $"箭头头型：{ArrowheadName(_arrowhead)}（点击选择）";
+        SyncArrowheadMenuChecks();
     }
 
     private void SelectStrokeStyle(StrokeStyle style)
     {
         _strokeStyle = style;
-        BtnStrokeStyle.Content = StrokeStyleGlyph(style);
-        BtnStrokeStyle.ToolTip = $"箭头线型：{StrokeStyleName(style)}（点击切换）";
+        BtnStrokeStyle.ToolTip = $"箭头线型：{StrokeStyleName(style)}（点击选择）";
+        SyncStrokeStyleMenuChecks();
     }
+
+    // ---------------- v0.5.0 箭头样式二级菜单 ----------------
+    //
+    // 原来头型/线型是"点一下换下一种"的循环按钮：14 种头型要连点十几次，
+    // 点过头也没有往回的路。改成下拉菜单后，一次看到全部选项、当前项打勾、点哪是哪个。
+    //
+    // 三个菜单都在 XAML 里用 <Button.ContextMenu> 挂在按钮上，这里只负责填内容。
+    // 每次打开前重建一遍，避免"上次打开后状态变了、勾还停在旧位置"。
+
+    /// <summary>点箭头头型按钮：重建并弹出菜单。</summary>
+    private void OnOpenArrowheadMenu(object sender, RoutedEventArgs e)
+    {
+        BuildArrowheadMenu();
+        OpenMenuOf(BtnArrowhead);
+    }
+
+    /// <summary>点线型按钮：重建并弹出菜单。</summary>
+    private void OnOpenStrokeStyleMenu(object sender, RoutedEventArgs e)
+    {
+        BuildStrokeStyleMenu();
+        OpenMenuOf(BtnStrokeStyle);
+    }
+
+    /// <summary>点箭头形态按钮：重建并弹出菜单。</summary>
+    private void OnOpenArrowTypeMenu(object sender, RoutedEventArgs e)
+    {
+        BuildArrowTypeMenu();
+        OpenMenuOf(BtnArrowType);
+    }
+
+    /// <summary>把按钮上挂的 ContextMenu 弹到按钮左下角。</summary>
+    private static void OpenMenuOf(Button button)
+    {
+        var menu = button.ContextMenu;
+        if (menu is null) return;
+
+        // PlacementTarget 必须显式设，否则菜单会跑到屏幕左上角。
+        menu.PlacementTarget = button;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>重建头型菜单：每一项带中文名，当前项打勾。</summary>
+    private void BuildArrowheadMenu()
+    {
+        var menu = ArrowheadMenu;
+        menu.Items.Clear();
+
+        foreach (var kind in ArrowheadCycle)
+        {
+            var item = new MenuItem
+            {
+                Header = ArrowheadName(kind),
+                IsCheckable = true,
+                IsChecked = ArrowheadGeometry.Normalize(kind) == _arrowhead,
+            };
+            var captured = kind;
+            item.Click += (_, _) => SelectArrowhead(captured);
+            menu.Items.Add(item);
+        }
+    }
+
+    /// <summary>重建线型菜单。</summary>
+    private void BuildStrokeStyleMenu()
+    {
+        var menu = StrokeStyleMenu;
+        menu.Items.Clear();
+
+        foreach (var style in StrokeStyleCycle)
+        {
+            var item = new MenuItem
+            {
+                Header = StrokeStyleName(style),
+                IsCheckable = true,
+                IsChecked = style == _strokeStyle,
+            };
+            var captured = style;
+            item.Click += (_, _) => SelectStrokeStyle(captured);
+            menu.Items.Add(item);
+        }
+    }
+
+    /// <summary>
+    /// 重建箭头形态菜单（直线 / 曲线 / 折线，v0.5.0 新增能力）。
+    ///
+    /// 形态与头型是**两个独立维度**：曲线箭头也可以带菱形头，折线箭头也可以无头。
+    /// 所以单独一个按钮，不塞进头型菜单里。
+    /// </summary>
+    private void BuildArrowTypeMenu()
+    {
+        var menu = ArrowTypeMenu;
+        menu.Items.Clear();
+
+        foreach (var type in ArrowTypeCycle)
+        {
+            var item = new MenuItem
+            {
+                Header = ArrowTypeName(type),
+                IsCheckable = true,
+                IsChecked = type == _arrowType,
+            };
+            var captured = type;
+            item.Click += (_, _) => SelectArrowType(captured);
+            menu.Items.Add(item);
+        }
+    }
+
+    /// <summary>同步头型菜单的勾选状态（不改菜单结构，只改 IsChecked）。</summary>
+    private void SyncArrowheadMenuChecks()
+    {
+        if (ArrowheadMenu.Items.Count != ArrowheadCycle.Length) return;
+
+        for (var i = 0; i < ArrowheadCycle.Length; i++)
+        {
+            if (ArrowheadMenu.Items[i] is MenuItem item)
+            {
+                item.IsChecked = ArrowheadGeometry.Normalize(ArrowheadCycle[i]) == _arrowhead;
+            }
+        }
+    }
+
+    /// <summary>同步线型菜单的勾选状态。</summary>
+    private void SyncStrokeStyleMenuChecks()
+    {
+        if (StrokeStyleMenu.Items.Count != StrokeStyleCycle.Length) return;
+
+        for (var i = 0; i < StrokeStyleCycle.Length; i++)
+        {
+            if (StrokeStyleMenu.Items[i] is MenuItem item)
+            {
+                item.IsChecked = StrokeStyleCycle[i] == _strokeStyle;
+            }
+        }
+    }
+
+    /// <summary>当前箭头形态（供验证读取）。</summary>
+    public ArrowType CurrentArrowType => _arrowType;
+
+    private void SelectArrowType(ArrowType type)
+    {
+        _arrowType = type;
+        BtnArrowType.ToolTip = $"箭头形态：{ArrowTypeName(type)}（点击选择）";
+    }
+
+    /// <summary>箭头形态的中文名。</summary>
+    internal static string ArrowTypeName(ArrowType type) => type switch
+    {
+        ArrowType.Straight => "直线",
+        ArrowType.Curve => "曲线",
+        ArrowType.Elbow => "折线",
+        _ => "直线",
+    };
+
+    /// <summary>可选的箭头形态（顺序即菜单顺序）。</summary>
+    private static readonly ArrowType[] ArrowTypeCycle =
+    {
+        ArrowType.Straight,
+        ArrowType.Curve,
+        ArrowType.Elbow,
+    };
 
 
     /// <summary>当前选中的滤镜种类（供验证读取）。</summary>
@@ -644,7 +794,45 @@ public partial class EditorOverlay : Window
     private void OnToolShape(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Shape);
     private void OnToolEllipse(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Ellipse);
     private void OnToolDiamond(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Diamond);
-    private void OnToolBubble(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Bubble);
+
+    // ---------------- v0.5.0 气泡样式二级菜单 ----------------
+    //
+    // 原来「思考气泡」和「对话气泡」各占一个工具位，但它们本质是同一个
+    // "球体 + 尾巴"的两种画法。合并成一个按钮 + 下拉菜单：
+    // 点开选样式，选中的那个直接成为当前工具。
+
+    /// <summary>点气泡按钮：重建菜单并弹出。</summary>
+    private void OnOpenBubbleMenu(object sender, RoutedEventArgs e)
+    {
+        BuildBubbleMenu();
+        OpenMenuOf(ToolBubbleMenu);
+    }
+
+    /// <summary>重建气泡样式菜单。</summary>
+    private void BuildBubbleMenu()
+    {
+        var menu = BubbleMenu;
+        menu.Items.Clear();
+
+        // 当前选中的气泡样式（用来打勾）。默认是思考气泡。
+        var current = _tool is EditorTool.Bubble or EditorTool.ChatBubble ? _tool : EditorTool.Bubble;
+
+        AddBubbleItem(menu, "思考气泡", EditorTool.Bubble, current);
+        AddBubbleItem(menu, "对话气泡", EditorTool.ChatBubble, current);
+    }
+
+    private void AddBubbleItem(ContextMenu menu, string name, EditorTool tool, EditorTool current)
+    {
+        var item = new MenuItem
+        {
+            Header = name,
+            IsCheckable = true,
+            IsChecked = tool == current,
+        };
+        var captured = tool;
+        item.Click += (_, _) => SelectTool(captured);
+        menu.Items.Add(item);
+    }
     private void OnToolHighlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Highlight);
     private void OnToolSpotlight(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Spotlight);
     private void OnToolRectEraser(object sender, RoutedEventArgs e) => SelectTool(EditorTool.RectEraser);

@@ -218,18 +218,38 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- 组 1a：v0.4.1 Task 11 箭头样式：头型 / 线型两个**循环**按钮。
-                         不做成独立工具（工具条已经有 25 个工具位了，R3/R13/R20），
-                         而是"当前箭头工具的样式"：点一下换下一种，ToolTip 报当前中文名。
+                    <!-- 组 1a：箭头样式（v0.5.0 改为二级菜单）。
+                         原来"点一下换下一种"的循环按钮有两个毛病：
+                         1. 14 种头型要连点十几次才能找到想要的；
+                         2. 点过头只能一直转圈，没有"往回"的路。
+                         改成下拉菜单：点一次弹出全部选项，当前项打勾，点哪个是哪个。
                          只影响**之后新画**的箭头；已提交的箭头各自记住当时的头型/线型。 -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
-                        <Button x:Name="BtnArrowhead" ToolTip="箭头头型：箭头（点击切换）" Style="{StaticResource ToolButton}"
-                                Click="OnCycleArrowhead">
+                        <Button x:Name="BtnArrowhead" ToolTip="箭头头型（点击选择）" Style="{StaticResource ToolButton}"
+                                Click="OnOpenArrowheadMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="ArrowheadMenu" />
+                            </Button.ContextMenu>
                             <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoArrow}" />
                         </Button>
-                        <Button x:Name="BtnStrokeStyle" ToolTip="箭头线型：实线（点击切换）" Style="{StaticResource ToolButton}"
-                                Click="OnCycleStrokeStyle">
+                        <Button x:Name="BtnStrokeStyle" ToolTip="箭头线型（点击选择）" Style="{StaticResource ToolButton}"
+                                Click="OnOpenStrokeStyleMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="StrokeStyleMenu" />
+                            </Button.ContextMenu>
                             <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoRect}" />
+                        </Button>
+                        <Button x:Name="BtnArrowType" ToolTip="箭头形态（直线 / 曲线 / 折线）" Style="{StaticResource ToolButton}"
+                                Click="OnOpenArrowTypeMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="ArrowTypeMenu" />
+                            </Button.ContextMenu>
+                            <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoArrow}"
+                                  RenderTransformOrigin="0.5,0.5">
+                                <Path.RenderTransform>
+                                    <RotateTransform Angle="-35" />
+                                </Path.RenderTransform>
+                            </Path>
                         </Button>
                     </StackPanel>
 
@@ -269,8 +289,14 @@
                                 Click="OnToolDiamond">
                             <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoDiamond}" />
                         </Button>
-                        <Button x:Name="ToolBubble" ToolTip="思考气泡" Style="{StaticResource ToolButton}"
-                                Click="OnToolBubble">
+                        <!-- 气泡样式收进二级菜单（v0.5.0）：思考气泡与对话气泡本质是同一个
+                             "球体 + 尾巴"的两种画法，占两个工具位太浪费。合并成一个按钮，
+                             点开选具体样式，选中的那个会被启用为该按钮的工具。 -->
+                        <Button x:Name="ToolBubbleMenu" ToolTip="气泡（点击选择：思考气泡 / 对话气泡）"
+                                Style="{StaticResource ToolButton}" Click="OnOpenBubbleMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="BubbleMenu" />
+                            </Button.ContextMenu>
                             <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoThoughtBubble}" />
                         </Button>
                     </StackPanel>

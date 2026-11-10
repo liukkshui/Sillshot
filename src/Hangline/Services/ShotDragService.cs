@@ -124,7 +124,16 @@ public static class ShotDragService
             {
                 try
                 {
-                    shot.TempPath ??= WriteTemp(shot.Image);
+                    // 缓存文件可能已被 CleanCache 删掉（24h 过期）或用户手动清了缓存目录。
+                    // 此时 shot.TempPath 仍指向一个不存在的路径 —— 直接塞进 DataObject 的话，
+                    // 桌面/资源管理器会因为「文件不存在」拒绝接收，拖拽就"什么都没发生"。
+                    // 所以必须校验存在性，失效就重新写一份。
+                    if (shot.TempPath is null || !File.Exists(shot.TempPath))
+                    {
+                        shot.TempPath = WriteTemp(shot.Image);
+                        Log.Debug($"拖拽临时文件已重建 shot={shot.Id} path={shot.TempPath}");
+                    }
+
                     data.SetFileDropList(new StringCollection { shot.TempPath });
                 }
                 catch (Exception ex)
