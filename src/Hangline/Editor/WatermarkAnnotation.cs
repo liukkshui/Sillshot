@@ -20,6 +20,13 @@ using Hangline.Core;
 ///
 /// **预览不按缩放改字号**是对的：<see cref="TextBlock.FontSize"/> 用
 /// <c>fontSize × s</c>，与烘焙一致（烘焙时字号就是原图像素）。
+///
+/// ⚠ **不支持平移（v0.5.0 Select）**：水印的落点不是坐标数据，而是由
+/// <see cref="WatermarkGeometry.Tiles"/> 按「整张图的宽高 + 步长 + 角度」**重新铺满**算出来的，
+/// 且 <see cref="Draw"/> 用的外框就是 <c>imageBounds</c>（整图）。平移它等于平移"整张图"，
+/// 没有任何可见效果，反而会让 <see cref="Bounds"/> 与落点脱节（<see cref="Bounds"/> 也不带位移概念）。
+/// 所以本类**刻意不重写 <see cref="Annotation.Translate"/>**，沿用基类的"返回自身"默认实现，
+/// 拖动时 Select 应当把它当成不可移动的标注（区别于"实现了但没动"）。
 /// </summary>
 public sealed class WatermarkAnnotation : Annotation
 {

@@ -46,17 +46,24 @@ public sealed class MagnifierAnnotation : Annotation
     private readonly Point? _leaderTo;
 
     /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasMagnifierStyle::stroke</c> 默认 <c>#F5222D</c>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0xF5, 0x22, 0x2D);
+
+    /// <summary>
     /// <paramref name="leaderTo"/>：引线指向的**原始位置**（图像像素）。
     /// 为 null 或落在镜片内时不画引线。
+    /// <paramref name="color"/>：<c>null</c> 时用源码默认 <c>#F5222D</c>。
     /// </summary>
     public MagnifierAnnotation(
-        Point center, double radius, double factor, Color color, Point? leaderTo = null)
+        Point center, double radius, double factor, Color? color = null, Point? leaderTo = null)
     {
         _center = center;
         // NaN 当最小值：NaN 一路乘下去会让 WPF 抛。!(_radius > 0) 才拦得住 NaN。
         _radius = double.IsNaN(radius) ? MinRadius : Math.Max(MinRadius, radius);
         _factor = factor;          // 夹取统一在 Core 的 FromCenter 里做，这里只存原值
-        _color = color;
+        _color = color ?? DefaultStrokeColor;
         _leaderTo = leaderTo;
     }
 
@@ -164,8 +171,7 @@ public sealed class MagnifierAnnotation : Annotation
 
     /// <summary>引线预览：与烘焙同一份几何（<see cref="MagnifierGeometry.LeaderLine"/>）。</summary>
     private void AddLeader(Canvas layer, double ox, double oy, double s)
-    {
-        if (_leaderTo is not Point leader) return;
+    {        if (_leaderTo is not Point leader) return;
 
         // 预览时没有真实图尺寸，用「镜片方框」当临时边界——它只影响贴边裁剪，
         // 不影响引线起点落在圆上这件事（圆半径与目标框同源）。
@@ -184,5 +190,19 @@ public sealed class MagnifierAnnotation : Annotation
             IsHitTestVisible = false,
         };
         layer.Children.Add(ln);
+    }
+
+    /// <summary>
+    /// 平移镜片圆心 <c>_center</c>；<b>引线终点 <c>_leaderTo</c> 一并平移</b>
+    /// （引线是镜片的一部分，只动圆心会让引线被拉长/改向），返回新实例。
+    /// 半径、倍数、颜色不变。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var center = new Point(_center.X + dx, _center.Y + dy);
+        var leader = _leaderTo is Point p
+            ? new Point(p.X + dx, p.Y + dy)
+            : (Point?)null;
+        return new MagnifierAnnotation(center, _radius, _factor, _color, leader);
     }
 }

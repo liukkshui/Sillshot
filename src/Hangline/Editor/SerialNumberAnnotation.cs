@@ -162,4 +162,13 @@ public sealed class SerialNumberAnnotation : Annotation
 
         protected override Visual GetVisualChild(int index) => _child;
     }
+
+    /// <summary>
+    /// 平移徽章圆心 <c>_centerX</c> / <c>_centerY</c>，返回新实例。
+    /// **序号 <c>_number</c> 保持不变**：移动一个已有编号的徽章不该重新编号。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new SerialNumberAnnotation(
+            _number, _centerX + dx, _centerY + dy,
+            _shape, _color, _diameter, _fontSize);
 }

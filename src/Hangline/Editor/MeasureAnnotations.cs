@@ -48,18 +48,25 @@ public sealed class DistanceAnnotation : Annotation
     private readonly int _decimals;
 
     /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasDistanceStyle::stroke</c> 默认 <c>#F5222D</c>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0xF5, 0x22, 0x2D);
+
+    /// <summary>
+    /// <paramref name="color"/>：<c>null</c> 时用源码默认 <c>#F5222D</c>。
     /// <paramref name="unit"/>：**v0.5.0 对齐 Snow Shot**，默认 <see cref="DistanceUnit.Cm"/>
     /// （源码 <c>SnowCanvasDistanceStyle::unit</c>；旧值 <see cref="DistanceUnit.Px"/> 是错的）。
     /// <paramref name="decimals"/>：源码 <c>decimalPlaces</c> 默认 0，所以这里默认 0
     /// 而不是「按单位自动」的 -1。
     /// </summary>
     public DistanceAnnotation(
-        Point from, Point to, Color color,
+        Point from, Point to, Color? color = null,
         DistanceUnit unit = DistanceUnit.Cm, int decimals = 0)
     {
         _from = from;
         _to = to;
-        _color = color;
+        _color = color ?? DefaultStrokeColor;
         _unit = unit;
         _decimals = decimals;
     }
@@ -197,6 +204,16 @@ public sealed class DistanceAnnotation : Annotation
         dc.DrawText(ft, new Point(topLeft.X, topLeft.Y));
     }
 
+    /// <summary>
+    /// 平移 <c>_from</c> / <c>_to</c> 两个端点，返回新实例
+    /// （颜色、单位、小数位不变；长度与标签由新端点重新算出，平移本身不改变长度）。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new DistanceAnnotation(
+            new Point(_from.X + dx, _from.Y + dy),
+            new Point(_to.X + dx, _to.Y + dy),
+            _color, _unit, _decimals);
+
     /// <summary>按**原图像素**字号构造标签文本。预览与烘焙共用这个度量口径。</summary>
     private FormattedText FormatLabel() => new(
         Label,
@@ -238,18 +255,25 @@ public sealed class AngleAnnotation : Annotation
     private readonly int _decimals;
 
     /// <summary>
+    /// 默认描边色。**v0.5.0 对齐 Snow Shot**：源码
+    /// <c>SnowCanvasAngleStyle::stroke</c> 默认 <c>#F5222D</c>。
+    /// </summary>
+    public static readonly Color DefaultStrokeColor = Color.FromRgb(0xF5, 0x22, 0x2D);
+
+    /// <summary>
+    /// <paramref name="color"/>：<c>null</c> 时用源码默认 <c>#F5222D</c>。
     /// <paramref name="unit"/>：源码默认 <see cref="AngleUnit.Degrees"/>（一致）。
     /// <paramref name="decimals"/>：**v0.5.0 对齐 Snow Shot**，源码
     /// <c>SnowCanvasAngleStyle::decimalPlaces</c> 默认 0（旧值 1 是错的）。
     /// </summary>
     public AngleAnnotation(
-        Point vertex, Point a, Point b, Color color,
+        Point vertex, Point a, Point b, Color? color = null,
         AngleUnit unit = AngleUnit.Degrees, int decimals = 0)
     {
         _vertex = vertex;
         _a = a;
         _b = b;
-        _color = color;
+        _color = color ?? DefaultStrokeColor;
         _unit = unit;
         _decimals = decimals;
     }

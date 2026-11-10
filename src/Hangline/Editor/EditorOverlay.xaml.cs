@@ -978,9 +978,11 @@ public partial class EditorOverlay : Window
                 PushIfMeaningful(new BubbleAnnotation(
                     body,
                     new Point(body.X + body.Width / 2, body.Y + body.Height + tailLength),
-                    // **v0.5.0 对齐 Snow Shot**：源码 SnowCanvasSpeechBubbleStyle::stroke
-                    // 默认 #216BA5。这里显式传，不跟随当前画笔色（与源码一致）。
-                    BubbleAnnotation.DefaultStrokeColor));
+                    // 仍传当前画笔色：编辑器色板对所有工具生效是既有行为，
+                    // 不能因为对齐源码默认值就把它变成"气泡不能用色板"。
+                    // 源码默认色 #216BA5 落在 BubbleAnnotation 的构造默认值上，
+                    // 走无参路径（或不传 color）时生效。
+                    _color));
                 break;
             }
 

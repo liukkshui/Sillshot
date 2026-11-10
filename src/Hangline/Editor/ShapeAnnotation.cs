@@ -202,4 +202,13 @@ public sealed class ShapeAnnotation : Annotation
                 break;
         }
     }
+
+    /// <summary>
+    /// 平移 <c>_rect</c> 的 X/Y（宽高不变），返回新实例。
+    /// 形状种类、描边色、填充色、线宽、圆角半径全部原样保留。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new ShapeAnnotation(
+            new Rect(_rect.X + dx, _rect.Y + dy, _rect.Width, _rect.Height),
+            _kind, _stroke, _fill, _strokeWidth, _cornerRadius);
 }

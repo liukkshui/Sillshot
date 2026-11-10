@@ -31,6 +31,22 @@ public abstract class Annotation
     /// </summary>
     public abstract void Draw(DrawingContext dc, Rect imageBounds);
 
+    /// <summary>
+    /// 返回一个平移后的**新实例**，原实例保持不变（v0.5.0 阶段二）。
+    ///
+    /// 为什么是"返回新实例"而不是"改自己"：撤销栈是纯追加模型，
+    /// 一次拖动要作为**一步**撤销记录。不可变 + <see cref="UndoStack{T}.Replace"/>
+    /// 能做到「拖动松手 = 一次替换 = 一步撤销」，拖动过程中的中间态只走预览层，不进栈。
+    /// 如果改成可变对象，撤销栈就得引入事务/批量语义，复杂度高得多且容易出隐藏 bug。
+    ///
+    /// 默认实现返回自身（不支持移动的标注不重写也能编译），
+    /// 但所有可被 Select 选中的标注都**必须**重写，否则拖动时看起来"没动"。
+    /// 测试 <c>TranslateCoverageTests</c> 会用反射强制这一点。
+    /// </summary>
+    /// <param name="dx">X 方向位移（原图像素）。</param>
+    /// <param name="dy">Y 方向位移（原图像素）。</param>
+    public virtual Annotation Translate(double dx, double dy) => this;
+
     protected static Brush BrushOf(Color c) => new SolidColorBrush(c);
 }
 
@@ -85,6 +101,12 @@ public sealed class RectAnnotation : Annotation
         dc.DrawRoundedRectangle(null,
             new Pen(BrushOf(_color), 3), _rect, _radius, _radius);
     }
+
+    /// <summary>平移 <c>_rect</c> 的 X/Y（宽高、圆角半径与颜色不变），返回新实例。</summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new RectAnnotation(
+            new Rect(_rect.X + dx, _rect.Y + dy, _rect.Width, _rect.Height),
+            _color, _radius);
 }
 
 /// <summary>
@@ -407,6 +429,16 @@ public sealed class ArrowAnnotation : Annotation
             dc.DrawGeometry(null, new Pen(BrushOf(_outlineColor), _outlineWidth), geo);
         }
     }
+
+    /// <summary>
+    /// 平移 <c>_from</c> / <c>_to</c> 两个端点，返回新实例
+    /// （头型、线型、颜色、轮廓都不变）。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new ArrowAnnotation(
+            new Point(_from.X + dx, _from.Y + dy),
+            new Point(_to.X + dx, _to.Y + dy),
+            _color, _head, _style, _outlineColor, _outlineWidth);
 }
 
 /// <summary>自由画笔：一串点连成折线。</summary>
@@ -461,6 +493,18 @@ public sealed class StrokeAnnotation : Annotation
         }
         geo.Freeze();
         dc.DrawGeometry(null, new Pen(BrushOf(_color), 3), geo);
+    }
+
+    /// <summary>平移点集 <c>_points</c> 的每个 <see cref="Vec2"/>，返回新实例（颜色不变）。</summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var moved = new Vec2[_points.Count];
+        for (var i = 0; i < _points.Count; i++)
+        {
+            moved[i] = new Vec2(_points[i].X + dx, _points[i].Y + dy);
+        }
+        // 点间距离没变，再进一次 Simplify 是幂等的；走公开构造函数保持单一入口。
+        return new StrokeAnnotation(moved, _color);
     }
 }
 
@@ -518,6 +562,20 @@ public sealed class MosaicAnnotation : Annotation
     public IReadOnlyList<Vec2> Path => _path;
     public double Radius => _radius;
     public int BlockSize => _blockSize;
+
+    /// <summary>
+    /// 平移涂抹轨迹 <c>_path</c>（每个 <see cref="Vec2"/> 加 dx/dy），
+    /// 笔刷半径与块大小不变，返回新实例。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var moved = new Vec2[_path.Count];
+        for (var i = 0; i < _path.Count; i++)
+        {
+            moved[i] = new Vec2(_path[i].X + dx, _path[i].Y + dy);
+        }
+        return new MosaicAnnotation(moved, _radius, _blockSize);
+    }
 }
 
 /// <summary>
@@ -675,4 +733,13 @@ public sealed class TextAnnotation : Annotation
 
         dc.DrawText(ft, new Point(_x, _y));
     }
+
+    /// <summary>
+    /// 平移文字锚点 <c>_x</c> / <c>_y</c>，返回新实例。
+    /// 文案、字号、颜色、粗体、字体、描边全部原样保留。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new TextAnnotation(
+            _text, _x + dx, _y + dy, _fontSize, _color, _bold, _fontFamily,
+            _strokeColor, _strokeWidth);
 }
