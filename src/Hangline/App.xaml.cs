@@ -114,7 +114,13 @@ public partial class App : Application
 
         _settings = SettingsStore.Load(_settingsPath);
 
+        // 启动埋点（v0.5.0 诊断）：托盘/拖放这类 Shell 交互出问题时，日志里必须有
+        // "程序起来了、走到哪一步了"的痕迹，否则只能靠猜。这几行是排障基线，不要删。
+        Log.Info($"===== 启动 v{typeof(App).Assembly.GetName().Version} pid={Environment.ProcessId} =====");
+        Log.Info($"工作集基线 64位进程={Environment.Is64BitProcess} 会话={System.Diagnostics.Process.GetCurrentProcess().SessionId}");
+
         _tray = new TrayIcon();
+        Log.Info($"托盘对象已构造 CanUndo 回调={(_tray.CanUndo is not null)}");
         // 菜单快捷键提示按当前设置拼，而不是硬编码默认组合（不做完整订阅，够用即止）。
         _tray.CaptureMenuText = $"截图  {_settings.HotkeyCapture}";
         _tray.ToggleLineMenuText = $"显示/隐藏  {_settings.HotkeyToggleLine}";
@@ -179,6 +185,9 @@ public partial class App : Application
             if (restored) screens.PrimaryLine?.SlideIn();
         };
         _tray.Show();
+        // Show() 只是把 NotifyIcon.Visible 设 true，真正的 Shell_NotifyIcon 注册在里面。
+        // 这一步失败不会抛异常（WinForms 会吞），所以必须记一笔，否则托盘不显示时无从判断。
+        Log.Info("托盘 Show() 已调用（若此后任务栏仍无图标，说明 Shell_NotifyIcon 注册被系统拒绝）");
 
         _hotkeys = new HotkeyService();
         _hotkeys.Pressed += id =>
