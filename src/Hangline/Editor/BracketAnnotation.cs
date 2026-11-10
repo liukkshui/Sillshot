@@ -116,4 +116,13 @@ public sealed class BracketAnnotation : Annotation
         geo.Freeze();
         dc.DrawGeometry(null, new Pen(BrushOf(_color), StrokeWidthPx), geo);
     }
+
+    /// <summary>
+    /// 平移 <c>_rect</c> 的 X/Y（宽高不变），返回新实例。
+    /// 括注方向与臂长比例不变，4+4 个点位由 Core 按新矩形重算。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new BracketAnnotation(
+            new Rect(_rect.X + dx, _rect.Y + dy, _rect.Width, _rect.Height),
+            _orientation, _color, _armRatio);
 }

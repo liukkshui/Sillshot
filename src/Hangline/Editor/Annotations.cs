@@ -453,6 +453,23 @@ public sealed class StrokeAnnotation : Annotation
         _color = color;
     }
 
+    /// <summary>
+    /// 平移专用：直接接管**已简化过**的点集，不再走一遍 <see cref="StrokePoints.Simplify"/>。
+    ///
+    /// 为什么不复用公开构造函数：<c>Simplify</c> 的补点判据是「相邻点距离 &gt; minSpacing」，
+    /// 简化结果里最后一段本来就允许残留 &gt; minSpacing 的间隔，浮点误差还可能让某个
+    /// 恰好等于 minSpacing 的间隔被判成"大于"。二次简化在最坏情况下会插进几乎重合的点，
+    /// 平移不改变任何点间距离，所以这里直接接管，保证几何**逐点**与平移前一致。
+    ///
+    /// 参数类型刻意用 <c>Vec2[]</c> 而不是 <c>IReadOnlyList&lt;Vec2&gt;</c>：
+    /// 与公开构造函数的签名区分开，避免误调用。
+    /// </summary>
+    private StrokeAnnotation(Vec2[] points, Color color)
+    {
+        _points = points;
+        _color = color;
+    }
+
     public override Rect Bounds
     {
         get
@@ -495,7 +512,10 @@ public sealed class StrokeAnnotation : Annotation
         dc.DrawGeometry(null, new Pen(BrushOf(_color), 3), geo);
     }
 
-    /// <summary>平移点集 <c>_points</c> 的每个 <see cref="Vec2"/>，返回新实例（颜色不变）。</summary>
+    /// <summary>
+    /// 平移点集 <c>_points</c> 的每个 <see cref="Vec2"/>，返回新实例（颜色不变）。
+    /// 点集已简化过，平移不改变点间距离，所以直接接管而不重复简化（见私有构造函数）。
+    /// </summary>
     public override Annotation Translate(double dx, double dy)
     {
         var moved = new Vec2[_points.Count];
@@ -503,7 +523,6 @@ public sealed class StrokeAnnotation : Annotation
         {
             moved[i] = new Vec2(_points[i].X + dx, _points[i].Y + dy);
         }
-        // 点间距离没变，再进一次 Simplify 是幂等的；走公开构造函数保持单一入口。
         return new StrokeAnnotation(moved, _color);
     }
 }

@@ -188,4 +188,19 @@ public sealed class PenHighlightAnnotation : Annotation
         PenHighlightMask.DimOutsideBand(
             pixels, width, height, _path, _radius, _blockSize,
             _dim.B, _dim.G, _dim.R, _opacity);
+
+    /// <summary>
+    /// 平移轨迹 <c>_path</c> 的每个点，返回新实例。
+    /// 笔刷半径、块大小、暗幕色、不透明度全部保留（不透明度再进一次 Clamp 是幂等的）。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var moved = new Vec2[_path.Count];
+        for (var i = 0; i < _path.Count; i++)
+        {
+            moved[i] = new Vec2(_path[i].X + dx, _path[i].Y + dy);
+        }
+        return new PenHighlightAnnotation(
+            moved, _radius, _dim, _opacity, _blockSize);
+    }
 }

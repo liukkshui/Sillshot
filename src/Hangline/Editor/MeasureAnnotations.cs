@@ -463,6 +463,17 @@ public sealed class AngleAnnotation : Annotation
         dc.DrawText(ft, new Point(topLeft.X, topLeft.Y));
     }
 
+    /// <summary>
+    /// 平移 <c>_vertex</c> / <c>_a</c> / <c>_b</c> 三个点，返回新实例。
+    /// 角度由三点相对位置算出，三点同位移换算出的夹角不变；颜色、单位、小数位保留。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new AngleAnnotation(
+            new Point(_vertex.X + dx, _vertex.Y + dy),
+            new Point(_a.X + dx, _a.Y + dy),
+            new Point(_b.X + dx, _b.Y + dy),
+            _color, _unit, _decimals);
+
     /// <summary>按**原图像素**字号构造标签文本。</summary>
     private FormattedText FormatLabel() => new(
         Label,

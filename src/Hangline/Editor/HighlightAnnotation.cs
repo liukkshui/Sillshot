@@ -99,4 +99,14 @@ public sealed class SpotlightAnnotation : Annotation
         }
         return group;
     }
+
+    /// <summary>
+    /// 平移洞的矩形 <c>_hole</c> 的 X/Y（宽高不变），返回新实例。
+    /// **外框（整张图）与 <c>_imageWidth</c> / <c>_imageHeight</c> 不动**——
+    /// 压暗范围永远是全图，平移只改变"哪块保持明亮"。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new SpotlightAnnotation(
+            new Rect(_hole.X + dx, _hole.Y + dy, _hole.Width, _hole.Height),
+            _ellipse, _dim, _opacity, _imageWidth, _imageHeight);
 }

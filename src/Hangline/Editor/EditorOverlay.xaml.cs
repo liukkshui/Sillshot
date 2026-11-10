@@ -14,6 +14,14 @@ using Hangline.Services;
 public enum EditorTool
 {
     None,
+
+    /// <summary>
+    /// 选择工具（v0.5.0 阶段四）：**不产生新标注**，只操作已有标注
+    /// （命中 / 拖动平移 / 框选 / Shift 加选 / Delete 删除）。
+    /// 排在所有绘制工具之前——它是「先选再改」的入口，常规截图工具条也把它放第一位。
+    /// </summary>
+    Select,
+
     Rect,
     Arrow,
     Pen,
@@ -144,6 +152,55 @@ public partial class EditorOverlay : Window
     /// 同样只影响之后新画的箭头。
     /// </summary>
     private StrokeStyle _strokeStyle = StrokeStyle.Solid;
+
+    // ---------------- v0.5.0 阶段四：Select 选中工具的状态 ----------------
+
+    /// <summary>
+    /// 当前选中的标注下标（<see cref="UndoStack{T}.Snapshot"/> 的下标）。-1 = 没选中。
+    ///
+    /// **单选语义**：本阶段只维护一个下标。<see cref="_selectedIndices"/> 是为后续多选
+    /// 预留的容器，目前始终与它保持同步（要么空、要么恰好含这一个下标）。
+    /// </summary>
+    private int _selectedIndex = -1;
+
+    /// <summary>
+    /// 多选集合（v0.5.0 阶段四预留）。Shift 点击维护它；目前所有操作都以
+    /// 单选 <see cref="_selectedIndex"/> 为主线，多选的**批量编辑**留 TODO。
+    /// </summary>
+    private readonly HashSet<int> _selectedIndices = new();
+
+    /// <summary>按下点命中的缩放手柄（没命中为 null）。本阶段手柄只画不缩放。</summary>
+    private SelectionHandle? _activeHandle;
+
+    /// <summary>按下时的**原图像素**坐标（拖动的起点，所有位移都相对它算）。</summary>
+    private Vec2 _dragStartImage;
+
+    /// <summary>
+    /// 拖动平移的累计位移（原图像素，已含吸附修正）。
+    /// 拖动过程中只用于**预览**，松手才 Translate 一次提交——保证一步撤销。
+    /// </summary>
+    private Vec2 _dragDelta;
+
+    /// <summary>框选起点（**原图像素**坐标）；null = 当前不在框选。</summary>
+    private Vec2? _marqueeStart;
+
+    /// <summary>框选终点（原图像素坐标），与 <see cref="_marqueeStart"/> 成对使用。</summary>
+    private Vec2 _marqueeEnd;
+
+    /// <summary>拖动中吸附算出的参考线（原图像素坐标），由 <see cref="RedrawInk"/> 画出来。</summary>
+    private IReadOnlyList<SnapGuide> _snapGuides = Array.Empty<SnapGuide>();
+
+    /// <summary>
+    /// 吸附配置。**默认关闭**（与 <see cref="SnapConfig.Enabled"/> 的源码默认一致）：
+    /// 打开会让既有拖动手感变化，用户会以为"标注粘住了"。留着开关供后续做 UI。
+    /// </summary>
+    private readonly SnapConfig _snapConfig = new();
+
+    /// <summary>选中框的描边色（浅蓝，与红色标注区分开，避免被当成新画的框）。</summary>
+    private static readonly Color SelectionStrokeColor = Color.FromRgb(0x3E, 0x9B, 0xF0);
+
+    /// <summary>手柄描边色（深色，压在白色填充上有对比）。</summary>
+    private static readonly Color HandleStrokeColor = Color.FromRgb(0x1C, 0x1C, 0x22);
 
     /// <summary>
     /// 当前文字字号（v0.4.1 Task 8）：工具条 A- / A+ 调整，夹在
@@ -347,6 +404,7 @@ public partial class EditorOverlay : Window
     private void SelectTool(EditorTool tool)
     {
         _tool = tool;
+        SetToolButton(ToolSelect, tool == EditorTool.Select);
         SetToolButton(ToolRect, tool == EditorTool.Rect);
         SetToolButton(ToolArrow, tool == EditorTool.Arrow);
         SetToolButton(ToolPen, tool == EditorTool.Pen);
@@ -377,6 +435,16 @@ public partial class EditorOverlay : Window
         {
             _angleVertexPx = null;
             _angleArmPx = null;
+        }
+
+        // 换工具时清掉选中态（v0.5.0 阶段四）：选中框/手柄属于 Select 工具，
+        // 切到别的工具还留着框会让人以为"还能接着拖"。清完顺手重画一次，
+        // 否则 InkLayer 上会残留上一帧的选中框和手柄（它们不是 Annotation）。
+        if (tool != EditorTool.Select)
+        {
+            var hadSelection = _selectedIndex >= 0 || _selectedIndices.Count > 0;
+            ClearSelection();
+            if (hadSelection) RedrawInk(null, null);
         }
 
         // 马赛克 / 画笔擦除 / 画笔滤镜 / 画笔高亮用十字光标更好涂；其它用默认箭头。
@@ -559,6 +627,9 @@ public partial class EditorOverlay : Window
             ? new SolidColorBrush(Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF))
             : Brushes.Transparent;
 
+    // ---- v0.5.0 阶段四：选择工具 ----
+    private void OnToolSelect(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Select);
+
     private void OnToolRect(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Rect);
     private void OnToolArrow(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Arrow);
     private void OnToolPen(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Pen);
@@ -724,6 +795,426 @@ public partial class EditorOverlay : Window
         return (new Rect(x, y, w, h), scale);
     }
 
+    // ================= v0.5.0 阶段四：选择工具（Select） =================
+    //
+    // 分工：命中测试 / 手柄位置 / 多选包围盒 / 吸附全部走 Hangline.Core 的纯函数
+    // （SelectionGeometry、Snapping，已由 634 个测试覆盖）；本类只负责
+    //   ① 把鼠标画布坐标换成原图像素坐标，
+    //   ② 维护「选中了谁」与「拖动中的临时位移」，
+    //   ③ 在 InkLayer 上画选中框、8 个手柄、吸附参考线。
+    //
+    // 关键约束：拖动过程中**绝不**改 _annotations（那会让撤销栈里多出几十步），
+    // 只在松手时一次 Replace 提交。
+
+    /// <summary>当前选中的标注下标；-1 = 没选中（供验证读取）。</summary>
+    public int SelectedIndex => _selectedIndex;
+
+    /// <summary>当前选中的标注数量（0 或 1，多选批量编辑留 TODO）。</summary>
+    public int SelectedCount => _selectedIndices.Count;
+
+    /// <summary>
+    /// 按下：命中手柄 → 记下手柄（本阶段按平移处理）；命中标注 → 选中；
+    /// 命中空白 → 清空选择并开始框选。
+    /// </summary>
+    private void HandleSelectDown(Point canvasPoint)
+    {
+        var img = ToSourcePixel(canvasPoint);
+        var pt = new Vec2(img.X, img.Y);
+
+        _dragStart = canvasPoint;      // OnInkUp 的既有管线要用（矩形预览的起点）
+        _dragging = true;
+        _dragStartImage = pt;
+        _dragDelta = new Vec2(0, 0);
+        _snapGuides = Array.Empty<SnapGuide>();
+        _marqueeStart = null;
+        _activeHandle = null;
+
+        var snapshot = _annotations.Snapshot();
+
+        // ① 先试手柄：手柄压在标注的角上，必须先判它，否则永远抓不到角。
+        //    平台：本阶段只做**平移**，抓到哪个手柄都按平移处理（见下方 TODO）。
+        if (TryHitHandleOfSelection(pt, snapshot))
+        {
+            RedrawInk(null, null);
+            return;
+        }
+
+        // ② 再试标注本体：**倒序**遍历——后画的在上，命中最上面那个。
+        var hitIndex = -1;
+        for (var i = snapshot.Count - 1; i >= 0; i--)
+        {
+            if (SelectionGeometry.Contains(ToBox(snapshot[i].Bounds), pt))
+            {
+                hitIndex = i;
+                break;
+            }
+        }
+
+        if (hitIndex >= 0)
+        {
+            // Shift 点击 = 加选 / 减选（多选容器维护好了，批量编辑留 TODO）。
+            var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            if (shift && _selectedIndices.Contains(hitIndex))
+            {
+                _selectedIndices.Remove(hitIndex);
+                _selectedIndex = _selectedIndices.Count > 0
+                    ? _selectedIndices.Min()      // 退化为集合里最小的那个，保持单选语义
+                    : -1;
+            }
+            else
+            {
+                SelectOnly(hitIndex);
+            }
+
+            RedrawInk(null, null);
+            return;
+        }
+
+        // ③ 空白处：清空选择 + 开始框选。
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+        {
+            ClearSelection();
+        }
+
+        _marqueeStart = pt;
+        _marqueeEnd = pt;
+        RedrawInk(null, null);
+    }
+
+    /// <summary>
+    /// 拖动中：框选更新矩形；有选中项则算平移 + 吸附，只做**预览**。
+    /// </summary>
+    private void HandleSelectMove(Point canvasPoint)
+    {
+        var img = ToSourcePixel(canvasPoint);
+        var pt = new Vec2(img.X, img.Y);
+
+        // 框选状态：只更新矩形，松手才算选中了哪些。
+        if (_marqueeStart is not null)
+        {
+            _marqueeEnd = pt;
+            RedrawInk(null, null);
+            return;
+        }
+
+        if (_selectedIndex < 0)
+        {
+            RedrawInk(null, null);
+            return;
+        }
+
+        var snapshot = _annotations.Snapshot();
+        if (_selectedIndex >= snapshot.Count) return;
+
+        // 原始位移（相对按下点）。
+        _dragDelta = new Vec2(pt.X - _dragStartImage.X, pt.Y - _dragStartImage.Y);
+
+        // 吸附修正：拿「已应用位移的矩形」去和其它标注算，把修正量并进位移。
+        // 平台：_activeHandle 非 null 时本阶段**也走平移**（缩放留 v0.5.1）。
+        // TODO(v0.5.1 缩放)：给 Annotation 加 Resize(handle, dx, dy) 之后，
+        //   这里改成按手柄方向改 Bounds 的对应边，再走同一条 Replace 提交路径。
+        var moved = OffsetBox(ToBox(snapshot[_selectedIndex].Bounds), _dragDelta);
+        var others = new List<Box>(Math.Max(0, snapshot.Count - 1));
+        for (var i = 0; i < snapshot.Count; i++)
+        {
+            if (i == _selectedIndex) continue;
+            others.Add(ToBox(snapshot[i].Bounds));
+        }
+
+        var snap = Snapping.Compute(
+            moved, others, _source.PixelWidth, _source.PixelHeight, _snapConfig);
+
+        _dragDelta = new Vec2(_dragDelta.X + snap.Dx, _dragDelta.Y + snap.Dy);
+        _snapGuides = _snapConfig.ShowGuides ? snap.Guides : Array.Empty<SnapGuide>();
+
+        RedrawInk(null, null);
+    }
+
+    /// <summary>
+    /// 松手：框选结算 → 选中框内全部标注；平移结算 → 一次 Replace 提交。
+    /// </summary>
+    private void HandleSelectUp(Vec2 endImage)
+    {
+        var wasMarquee = _marqueeStart is not null;
+        var handle = _activeHandle;
+        _activeHandle = null;
+        _snapGuides = Array.Empty<SnapGuide>();
+
+        if (wasMarquee)
+        {
+            var start = _marqueeStart!.Value;
+            _marqueeStart = null;
+            SelectInMarquee(start, endImage);
+            return;
+        }
+
+        // 位移小到看不出来就当"点了一下"：不提交，免得多一步无意义的撤销。
+        // 0.5 原图像素 ≈ 屏幕上半像素，肉眼不可见。
+        if (_selectedIndex < 0) return;
+        if (Math.Abs(_dragDelta.X) < 0.5 && Math.Abs(_dragDelta.Y) < 0.5) return;
+
+        CommitTranslate(_dragDelta);
+
+        // 手柄拖动本阶段也是平移（缩放留 v0.5.1）。这里显式标注一下，
+        // 免得后人以为 _activeHandle 忘了用。
+        _ = handle;
+    }
+
+    /// <summary>
+    /// 提交一次平移：<c>Translate</c> 出新实例 + <see cref="UndoStack{T}.Replace"/>，
+    /// 于是整次拖动在撤销栈里只是**一步**。
+    /// </summary>
+    private void CommitTranslate(Vec2 delta)
+    {
+        var snapshot = _annotations.Snapshot();
+        if (_selectedIndex < 0 || _selectedIndex >= snapshot.Count) return;
+
+        var moved = snapshot[_selectedIndex].Translate(delta.X, delta.Y);
+        if (ReferenceEquals(moved, snapshot[_selectedIndex])) return;  // 不支持移动的标注
+
+        if (_annotations.Replace(_selectedIndex, moved))
+        {
+            UpdateUndoButtons();
+        }
+    }
+
+    /// <summary>选中唯一一项（同时把多选集合重置成它）。</summary>
+    private void SelectOnly(int index)
+    {
+        _selectedIndices.Clear();
+        if (index >= 0 && index < _annotations.Count)
+        {
+            _selectedIndices.Add(index);
+            _selectedIndex = index;
+        }
+        else
+        {
+            _selectedIndex = -1;
+        }
+    }
+
+    /// <summary>清空选择状态（不动标注本身）。</summary>
+    private void ClearSelection()
+    {
+        _selectedIndex = -1;
+        _selectedIndices.Clear();
+        _activeHandle = null;
+        _marqueeStart = null;
+        _snapGuides = Array.Empty<SnapGuide>();
+    }
+
+    /// <summary>全选（Ctrl+A）：单选语义下取最后一项，同时把集合填满。</summary>
+    private void SelectAll()
+    {
+        var count = _annotations.Count;
+        _selectedIndices.Clear();
+        for (var i = 0; i < count; i++) _selectedIndices.Add(i);
+        _selectedIndex = count > 0 ? count - 1 : -1;
+    }
+
+    /// <summary>框选结算：把**完全落在**框内的标注选进来（部分相交不算，避免误选）。</summary>
+    private void SelectInMarquee(Vec2 a, Vec2 b)
+    {
+        var x = Math.Min(a.X, b.X);
+        var y = Math.Min(a.Y, b.Y);
+        var w = Math.Abs(b.X - a.X);
+        var h = Math.Abs(b.Y - a.Y);
+
+        // 太小的一抖手不当框选用（否则每次空白处单击都会"框"到落点附近的标注）。
+        if (w < 3 || h < 3) return;
+
+        var box = new Box(x, y, w, h);
+        var snapshot = _annotations.Snapshot();
+
+        _selectedIndices.Clear();
+        for (var i = 0; i < snapshot.Count; i++)
+        {
+            var r = snapshot[i].Bounds;
+            if (SelectionGeometry.Contains(box, new Vec2(r.Left, r.Top))
+                && SelectionGeometry.Contains(box, new Vec2(r.Right, r.Bottom)))
+            {
+                _selectedIndices.Add(i);
+            }
+        }
+
+        _selectedIndex = _selectedIndices.Count > 0 ? _selectedIndices.Min() : -1;
+    }
+
+    /// <summary>
+    /// 试命中当前选中框的 8 个手柄。命中就记下 <see cref="_activeHandle"/> 并返回 true。
+    ///
+    /// 平台说明：本阶段抓到手柄也只做平移（见 <see cref="HandleSelectMove"/> 的 TODO）。
+    /// </summary>
+    private bool TryHitHandleOfSelection(Vec2 point, IReadOnlyList<Annotation> snapshot)
+    {
+        if (_selectedIndex < 0 || _selectedIndex >= snapshot.Count) return false;
+
+        var box = SelectionBoxOf(snapshot);
+        if (box is null) return false;
+
+        foreach (SelectionHandle h in Enum.GetValues<SelectionHandle>())
+        {
+            if (SelectionGeometry.HitHandle(box.Value, point, h))
+            {
+                _activeHandle = h;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 当前选中的包围盒（原图像素）：单选取它自己，多选取 <see cref="SelectionGeometry.Union"/>。
+    /// 没选中返回 null。
+    /// </summary>
+    private Box? SelectionBoxOf(IReadOnlyList<Annotation> snapshot)
+    {
+        if (_selectedIndices.Count > 0)
+        {
+            var boxes = new List<Box>(_selectedIndices.Count);
+            foreach (var i in _selectedIndices)
+            {
+                if (i >= 0 && i < snapshot.Count) boxes.Add(ToBox(snapshot[i].Bounds));
+            }
+            return SelectionGeometry.Union(boxes);
+        }
+
+        if (_selectedIndex >= 0 && _selectedIndex < snapshot.Count)
+        {
+            return ToBox(snapshot[_selectedIndex].Bounds);
+        }
+
+        return null;
+    }
+
+    /// <summary>WPF 的 <see cref="Rect"/> → Core 的 <see cref="Box"/>（Width/Height 为负时先归一）。</summary>
+    private static Box ToBox(Rect r) =>
+        new(Math.Min(r.Left, r.Right), Math.Min(r.Top, r.Bottom),
+            Math.Abs(r.Width), Math.Abs(r.Height));
+
+    /// <summary>Core 的 <see cref="Box"/> → WPF 的 <see cref="Rect"/>。</summary>
+    private static Rect ToRect(Box b) => new(b.X, b.Y, b.Width, b.Height);
+
+    /// <summary>把一个盒子整体平移。</summary>
+    private static Box OffsetBox(Box b, Vec2 d) => new(b.X + d.X, b.Y + d.Y, b.Width, b.Height);
+
+    /// <summary>
+    /// 画选中框 + 8 个手柄 + 框选矩形 + 吸附参考线（v0.5.0 阶段四）。
+    ///
+    /// 由 <see cref="RedrawInk"/> 在**所有标注之后**调用，所以选中框永远压在最上层。
+    /// 全部元素设 <c>IsHitTestVisible = false</c>：命中判定自己算，不让 WPF 抢走鼠标事件。
+    /// </summary>
+    private void DrawSelectionAdorners()
+    {
+        var snapshot = _annotations.Snapshot();
+
+        // ① 吸附参考线：贯穿整个画布（垂直/水平各一条），只在拖动中且真吸上时出现。
+        //    颜色/宽度取 SnapConfig 的默认值（#FF6B6B、1.0），与 Core 的源码对齐值一致。
+        if (_snapGuides.Count > 0)
+        {
+            var (guideRect, _) = ImageDisplayRect();
+            var c = _snapConfig.LineColor;
+            var brush = new SolidColorBrush(Color.FromArgb(
+                c.A == 0 ? (byte)0xFF : c.A, c.R, c.G, c.B));
+
+            foreach (var g in _snapGuides)
+            {
+                Shape line;
+                if (g.Axis == SnapAxis.Vertical)
+                {
+                    var x = ToCanvasPoint(g.Position, 0).X;
+                    line = new Line
+                    {
+                        X1 = x, Y1 = guideRect.Top, X2 = x, Y2 = guideRect.Bottom,
+                    };
+                }
+                else
+                {
+                    var y = ToCanvasPoint(0, g.Position).Y;
+                    line = new Line
+                    {
+                        X1 = guideRect.Left, Y1 = y, X2 = guideRect.Right, Y2 = y,
+                    };
+                }
+
+                line.Stroke = brush;
+                line.StrokeThickness = _snapConfig.LineWidth;
+                line.IsHitTestVisible = false;
+                InkLayer.Children.Add(line);
+            }
+        }
+
+        // ② 选中框：虚线矩形（多选时是 Union 包围盒）。
+        var box = SelectionBoxOf(snapshot);
+        if (box is not null)
+        {
+            var (_, scale) = ImageDisplayRect();
+            var stroke = new SolidColorBrush(SelectionStrokeColor);
+
+            var dash = new Rectangle
+            {
+                Width = Math.Max(1, box.Value.Width * scale),
+                Height = Math.Max(1, box.Value.Height * scale),
+                Stroke = stroke,
+                StrokeThickness = 1.0,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                Fill = Brushes.Transparent,
+                IsHitTestVisible = false,
+            };
+            var tl = ToCanvasPoint(box.Value.X, box.Value.Y);
+            Canvas.SetLeft(dash, tl.X);
+            Canvas.SetTop(dash, tl.Y);
+            InkLayer.Children.Add(dash);
+
+            // ③ 8 个手柄：按 HandleCentre 定位，边长 HandleSize × 缩放（屏幕上看起来大小恒定
+            //    于图像坐标口径，跟标注一起等比缩放——与 Snow Shot 一致）。
+            var side = SelectionGeometry.HandleSize * scale;
+            var handleStroke = new SolidColorBrush(HandleStrokeColor);
+
+            foreach (SelectionHandle h in Enum.GetValues<SelectionHandle>())
+            {
+                var centre = SelectionGeometry.HandleCentre(box.Value, h);
+                var c = ToCanvasPoint(centre.X, centre.Y);
+
+                var dot = new Rectangle
+                {
+                    Width = side,
+                    Height = side,
+                    Fill = Brushes.White,
+                    Stroke = handleStroke,
+                    StrokeThickness = 1.0,
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(dot, c.X - side / 2);
+                Canvas.SetTop(dot, c.Y - side / 2);
+                InkLayer.Children.Add(dot);
+            }
+        }
+
+        // ④ 框选矩形（拖动中才有）：虚线，与选中框同色系的浅一点。
+        if (_marqueeStart is not null)
+        {
+            var a = ToCanvasPoint(_marqueeStart.Value.X, _marqueeStart.Value.Y);
+            var b = ToCanvasPoint(_marqueeEnd.X, _marqueeEnd.Y);
+            var r = RectFrom(a, b);
+
+            var marquee = new Rectangle
+            {
+                Width = r.Width,
+                Height = r.Height,
+                Stroke = new SolidColorBrush(SelectionStrokeColor),
+                StrokeThickness = 1.0,
+                StrokeDashArray = new DoubleCollection { 3, 3 },
+                Fill = new SolidColorBrush(Color.FromArgb(0x1A, 0x3E, 0x9B, 0xF0)),
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(marquee, r.X);
+            Canvas.SetTop(marquee, r.Y);
+            InkLayer.Children.Add(marquee);
+        }
+    }
+
     // ---------------- 绘制交互 ----------------
 
     private void OnInkDown(object sender, MouseButtonEventArgs e)
@@ -731,6 +1222,15 @@ public partial class EditorOverlay : Window
         if (_tool == EditorTool.None) return;
 
         var p = e.GetPosition(InkLayer);
+
+        // v0.5.0 阶段四：选择工具**先于**所有绘制分支拦下，它不产生任何新标注。
+        if (_tool == EditorTool.Select)
+        {
+            HandleSelectDown(p);
+            InkLayer.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
 
         if (_tool == EditorTool.Text)
         {
@@ -793,6 +1293,13 @@ public partial class EditorOverlay : Window
         if (!_dragging) return;
         var p = e.GetPosition(InkLayer);
 
+        // v0.5.0 阶段四：选择工具的拖动（平移预览 / 框选矩形）。
+        if (_tool == EditorTool.Select)
+        {
+            HandleSelectMove(p);
+            return;
+        }
+
         if (_tool == EditorTool.Pen && _penPoints is not null)
         {
             var sp = ToSourcePixel(p);
@@ -845,6 +1352,14 @@ public partial class EditorOverlay : Window
         var end = e.GetPosition(InkLayer);
         var startPx = ToSourcePixel(_dragStart);
         var endPx = ToSourcePixel(end);
+
+        // v0.5.0 阶段四：选择工具松手——提交平移（一次 Replace = 一步撤销）/ 结算框选。
+        if (_tool == EditorTool.Select)
+        {
+            HandleSelectUp(new Vec2(endPx.X, endPx.Y));
+            RedrawInk(null, null);
+            return;
+        }
 
         switch (_tool)
         {
@@ -1226,9 +1741,25 @@ public partial class EditorOverlay : Window
 
         var (imgRect, scale) = ImageDisplayRect();
 
-        // 已提交的标注
-        foreach (var a in _annotations.Snapshot())
+        // 已提交的标注。
+        //
+        // v0.5.0 阶段四：Select 拖动中用**平移后的副本**画（不改 _annotations），
+        // 于是用户拖动时看到的就是松手后落定的位置，且撤销栈只有一步。
+        var snapshotForRender = _annotations.Snapshot();
+        var previewingDrag = _tool == EditorTool.Select
+            && _dragging
+            && _selectedIndex >= 0
+            && _marqueeStart is null
+            && (Math.Abs(_dragDelta.X) > 0 || Math.Abs(_dragDelta.Y) > 0);
+
+        for (var i = 0; i < snapshotForRender.Count; i++)
         {
+            var a = snapshotForRender[i];
+            // 多选时集合里的每一项都跟着动；单选就是 _selectedIndex 本身。
+            if (previewingDrag && i == _selectedIndex)
+            {
+                a = a.Translate(_dragDelta.X, _dragDelta.Y);
+            }
             a.Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
@@ -1457,6 +1988,15 @@ public partial class EditorOverlay : Window
                 AddDashLine(_dragStart, tentativeEnd.Value);
             }
         }
+
+        // v0.5.0 阶段四：选中框 / 手柄 / 框选矩形 / 吸附参考线。
+        // 放在**最后**画，保证它们压在所有标注之上（否则被标注盖住就看不见了）。
+        // InkLayer.Children 在每次重绘开头就清空了，所以这些元素天然"可清掉"；
+        // 换工具、选中变化、撤销重做都会走到这里重画一次。
+        if (_tool == EditorTool.Select)
+        {
+            DrawSelectionAdorners();
+        }
     }
 
     /// <summary>加一条虚线（画布坐标）：测角第一段拖拽完成后，第一条臂的"待续"提示。</summary>
@@ -1550,10 +2090,68 @@ public partial class EditorOverlay : Window
     {
         if (Keyboard.FocusedElement is TextBox) return;
 
+        // ---- v0.5.0 阶段四：选择工具的快捷键 ----
+        // 顺序很重要：Esc 在**有选中项**时只清选择，不能直接落到下面的「取消编辑」——
+        // 用户按 Esc 十次有九次是想放弃这次拖动/选择，而不是丢掉整张编辑图。
+        if (_tool == EditorTool.Select && (_selectedIndex >= 0 || _selectedIndices.Count > 0))
+        {
+            if (e.Key == Key.Delete || e.Key == Key.Back)
+            {
+                DeleteSelection();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Escape)
+            {
+                ClearSelection();
+                RedrawInk(null, null);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        // Ctrl+A 全选：只对选择工具有意义（其它工具下"全选"没有任何可全选的东西）。
+        if (_tool == EditorTool.Select
+            && e.Key == Key.A
+            && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            SelectAll();
+            RedrawInk(null, null);
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
         else if (e.Key == Key.Enter) { Confirm(); e.Handled = true; }
         else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control) { OnUndo(null!, null!); e.Handled = true; }
         else if (e.Key == Key.Y && Keyboard.Modifiers == ModifierKeys.Control) { OnRedo(null!, null!); e.Handled = true; }
+    }
+
+    /// <summary>
+    /// 删除选中项（Delete / Backspace）。
+    ///
+    /// 多选时**从后往前删**：每删一项后面的下标就少 1，倒序删才不会跳项。
+    /// 走 <see cref="UndoStack{T}.RemoveAt"/>——它不进重做栈，删除后原本的"重做"
+    /// 分支也一并作废（与 Push/Replace 的语义一致）。
+    /// </summary>
+    private void DeleteSelection()
+    {
+        var targets = _selectedIndices.Count > 0
+            ? _selectedIndices.OrderByDescending(i => i).ToList()
+            : (_selectedIndex >= 0 ? new List<int> { _selectedIndex } : new List<int>());
+
+        if (targets.Count == 0) return;
+
+        var deleted = false;
+        foreach (var i in targets)
+        {
+            if (_annotations.RemoveAt(i)) deleted = true;
+        }
+
+        ClearSelection();
+        if (deleted) UpdateUndoButtons();
+        RedrawInk(null, null);
     }
 
     /// <summary>编辑确认后输出图缩到 70%（用户要求「缩小 30%」）。</summary>

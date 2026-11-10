@@ -24,8 +24,18 @@ public abstract class FilterAnnotation : Annotation
     /// <summary>本标注选择的滤镜种类。</summary>
     public FilterKind Kind { get; }
 
-    /// <summary>滤镜强度（0..1）。**v0.5.0 对齐 Snow Shot**：源码默认 0.5。</summary>
+    /// <summary>
+    /// 滤镜强度（0..1）。**v0.5.0 对齐 Snow Shot**：源码默认 0.5。
+    /// </summary>
     public double Strength { get; }
+
+    /// <summary>
+    /// ⚠ 基类**刻意不提供**通用的 <see cref="Annotation.Translate"/>：
+    /// 作用区域有两种形态（矩形框 / 涂抹轨迹），没有共同的几何字段可平移，
+    /// 而基类无法凭空构造正确的子类实例。平移各自在
+    /// <see cref="RectFilterAnnotation"/> / <see cref="PenFilterAnnotation"/> 实现。
+    /// </summary>
+    public override abstract Annotation Translate(double dx, double dy);
 
     protected FilterAnnotation(FilterKind kind, double strength)
     {
@@ -97,6 +107,15 @@ public sealed class RectFilterAnnotation : FilterAnnotation
             ox + _rect.X * s, oy + _rect.Y * s,
             _rect.Width * s, _rect.Height * s), s);
     }
+
+    /// <summary>
+    /// 平移作用矩形 <c>_rect</c> 的 X/Y（宽高不变），返回新实例。
+    /// 滤镜种类与强度保留（强度再进一次 Clamp 是幂等的）。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new RectFilterAnnotation(
+            new Rect(_rect.X + dx, _rect.Y + dy, _rect.Width, _rect.Height),
+            Kind, Strength);
 }
 
 /// <summary>
@@ -153,5 +172,19 @@ public sealed class PenFilterAnnotation : FilterAnnotation
             DrawHintRect(layer, new Rect(
                 ox + t.X * s, oy + t.Y * s, t.Width * s, t.Height * s), s);
         }
+    }
+
+    /// <summary>
+    /// 平移轨迹 <c>_path</c> 的每个点（笔刷半径不变），返回新实例。
+    /// 滤镜种类与强度保留。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var moved = new Vec2[_path.Count];
+        for (var i = 0; i < _path.Count; i++)
+        {
+            moved[i] = new Vec2(_path[i].X + dx, _path[i].Y + dy);
+        }
+        return new PenFilterAnnotation(moved, _radius, Kind, Strength);
     }
 }

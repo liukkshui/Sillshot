@@ -61,6 +61,14 @@
                      WrapPanel 无法保证它不落在行首，而组间距在任意折行下都成立。
                      MaxWidth 由代码按 WorkArea 宽度赋值（不写死像素，换显示器就错）。 -->
                 <WrapPanel x:Name="ToolRow" Orientation="Horizontal" HorizontalAlignment="Center">
+                    <!-- 组 0：v0.5.0 阶段四 选择工具。
+                         「先选再改」是常规截图工具的入口，所以排在所有绘制工具**之前**。
+                         图标用 ⇱ 字形当箭头指针（不引入 Path 资源，保持工具条一键一个字符的既有风格）。 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
+                        <Button x:Name="ToolSelect" Content="⇱" ToolTip="选择（点击选中标注，拖动移动，Delete 删除，Shift 加选，Esc 取消选择）"
+                                Style="{StaticResource ToolButton}" Click="OnToolSelect"/>
+                    </StackPanel>
+
                     <!-- 组 1：基础标注 -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
                         <Button x:Name="ToolRect" Content="▭" ToolTip="矩形" Style="{StaticResource ToolButton}"

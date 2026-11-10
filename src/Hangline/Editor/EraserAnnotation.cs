@@ -33,6 +33,14 @@ public abstract class EraserAnnotation : Annotation
     /// <summary>本标注对应的擦除区域，供 <see cref="AnnotationRenderer.Bake"/> 收集。</summary>
     public abstract EraseRegion ToRegion();
 
+    /// <summary>
+    /// ⚠ 基类**刻意不提供**通用的 <see cref="Annotation.Translate"/>：
+    /// 擦除的几何只有两种形态（矩形框 / 涂抹轨迹），没有共同的字段可平移，
+    /// 而基类又无法凭空构造"正确的子类实例"（那会丢掉子类自己的几何）。
+    /// 所以平移各自在 <see cref="RectEraserAnnotation"/> / <see cref="PenEraserAnnotation"/> 实现。
+    /// </summary>
+    public override abstract Annotation Translate(double dx, double dy);
+
     /// <summary>虚线样式：预览与烘焙共用，保证两个阶段看起来一样。</summary>
     protected static DoubleCollection DashPattern() => new() { 5, 4 };
 
@@ -105,6 +113,11 @@ public sealed class RectEraserAnnotation : EraserAnnotation
             ox + _rect.X * s, oy + _rect.Y * s,
             _rect.Width * s, _rect.Height * s));
     }
+
+    /// <summary>平移擦除框 <c>_rect</c> 的 X/Y（宽高不变），返回新实例。</summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new RectEraserAnnotation(
+            new Rect(_rect.X + dx, _rect.Y + dy, _rect.Width, _rect.Height));
 }
 
 /// <summary>
@@ -164,5 +177,19 @@ public sealed class PenEraserAnnotation : EraserAnnotation
         };
         foreach (var p in _path) poly.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
         layer.Children.Add(poly);
+    }
+
+    /// <summary>
+    /// 平移轨迹 <c>_path</c> 的每个点（笔刷半径不变），返回新实例。
+    /// 半径再进一次下界夹取是幂等的，走公开构造函数保持单一入口。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy)
+    {
+        var moved = new Vec2[_path.Count];
+        for (var i = 0; i < _path.Count; i++)
+        {
+            moved[i] = new Vec2(_path[i].X + dx, _path[i].Y + dy);
+        }
+        return new PenEraserAnnotation(moved, _radius);
     }
 }

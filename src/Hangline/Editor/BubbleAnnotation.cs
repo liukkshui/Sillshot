@@ -160,4 +160,14 @@ public sealed class BubbleAnnotation : Annotation
             new Pen(BrushOf(_stroke), StrokeWidthPx),
             geo);
     }
+
+    /// <summary>
+    /// 平移主体矩形 <c>_body</c> 的 X/Y 与尾巴尖 <c>_tailTip</c>，返回新实例。
+    /// 两者必须一起动：只移主体会让尾巴尖留在原地，尾巴被拉长/改向。描边色与填充色保留。
+    /// </summary>
+    public override Annotation Translate(double dx, double dy) =>
+        new BubbleAnnotation(
+            new Rect(_body.X + dx, _body.Y + dy, _body.Width, _body.Height),
+            new Point(_tailTip.X + dx, _tailTip.Y + dy),
+            _stroke, _fill);
 }
