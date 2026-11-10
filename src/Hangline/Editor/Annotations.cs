@@ -341,18 +341,25 @@ public sealed class ArrowAnnotation : Annotation
         var brush = BrushOf(_color);
         var thickness = Math.Max(1.5, 3 * s);
 
-        if (shape.Points.Count == 2)
+        // 开放折线（v0.5.0）：横杠与鱼尾族是多段**不闭合**的线。
+        // 用 Polygon 画会把首尾自动连起来——鱼尾会多出一条回连的斜边，
+        // 看着像三角形而不是"散开的三条线"。改用 Polyline。
+        if (shape.IsOpen)
         {
-            // 只有 Bar（横杠）走到这里：一条线，不填色。
-            var line = new Line
+            var polyline = new Polyline
             {
-                X1 = ox + shape.Points[0].X * s, Y1 = oy + shape.Points[0].Y * s,
-                X2 = ox + shape.Points[1].X * s, Y2 = oy + shape.Points[1].Y * s,
                 Stroke = brush,
                 StrokeThickness = thickness,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
                 IsHitTestVisible = false,
             };
-            layer.Children.Add(line);
+            foreach (var p in shape.Points)
+            {
+                polyline.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
+            }
+            layer.Children.Add(polyline);
             return;
         }
 
@@ -394,21 +401,17 @@ public sealed class ArrowAnnotation : Annotation
 
         if (shape.Points.Count == 0) return;
 
-        if (shape.Points.Count == 2)
-        {
-            // Bar：一条横线（不填充）。
-            dc.DrawLine(new Pen(brush, Thickness),
-                new Point(shape.Points[0].X, shape.Points[0].Y),
-                new Point(shape.Points[1].X, shape.Points[1].Y));
-            return;
-        }
+        // 开放折线（v0.5.0）：横杠与鱼尾族不闭合。
+        // BeginFigure 的第三个参数是 isClosed——闭合会把首尾连起来，
+        // 鱼尾会多出一条斜边，看着像三角形。
+        var isClosed = !shape.IsOpen;
 
         // 多边形 / 折线用 StreamGeometry：一次填充、一次描边，比逐个 DrawLine 省。
         var geo = new StreamGeometry();
         using (var ctx = geo.Open())
         {
             var first = shape.Points[0];
-            ctx.BeginFigure(new Point(first.X, first.Y), shape.Filled, true);
+            ctx.BeginFigure(new Point(first.X, first.Y), shape.Filled, isClosed);
             for (var i = 1; i < shape.Points.Count; i++)
             {
                 var p = shape.Points[i];
@@ -419,7 +422,7 @@ public sealed class ArrowAnnotation : Annotation
 
         dc.DrawGeometry(
             shape.Filled ? brush : null,
-            shape.Filled ? null : new Pen(brush, Thickness),
+            shape.Filled ? null : new Pen(brush, Thickness) { LineJoin = PenLineJoin.Round },
             geo);
 
         // 箭头轮廓（v0.5.0）：源码 arrowOutlineWidth 默认 0 = 不画，所以这段默认不执行。
