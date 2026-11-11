@@ -137,20 +137,46 @@ public static class WindowSniffer
             var title = GetWindowTextString(root);
             LastClassName = className;
 
-            // 任务栏：不是可框选目标（一条窄带，框它没意义）
+            // ================= v0.5.4 简化：只框「整个窗口」，不下钻局部 =================
+            //
+            // 用户明确要求：不要单独框选窗口里的某个区域，光标放在哪就框哪个**整个窗口**。
+            // 之前的下钻（DescendToDeepestChild）虽然能贴到子控件，但实测带来两个问题：
+            //   1. 子窗口矩形会超出父窗口（DirectUI 虚拟滚动内容区），框伸到桌面空白处；
+            //   2. 手感不可预期——同一个窗口里挪光标，框会在几个大小之间跳。
+            // 现在一律取顶层窗口，逻辑简单、行为可预期，也不会越界。
+            //
+            // 三档（对齐 QQ）：
+            //   a) 任务栏 → 只框任务栏本身
+            //   b) 桌面    → 整个屏幕
+            //   c) 普通窗口 → 整个窗口（全屏/最大化时就是全屏，不再拒绝）
+
+            // a) 任务栏：**框任务栏本身**（用户要求：光标放任务栏就只截任务栏）
             if (IsTaskbar(className))
             {
-                LastRejectReason = $"任务栏 ({className})";
-                return null;
+                if (!TryGetVisibleBounds(root, out var barRect))
+                {
+                    LastRejectReason = "任务栏：取边界失败";
+                    return null;
+                }
+
+                var barW = barRect.Right - barRect.Left;
+                var barH = barRect.Bottom - barRect.Top;
+                if (barW < MinSizePx || barH < MinSizePx)
+                {
+                    LastRejectReason = $"任务栏尺寸异常 {barW}x{barH}";
+                    return null;
+                }
+
+                LastRejectReason = null;
+                Log.Debug($"嗅探：光标在任务栏（{className}），框任务栏 {barW}x{barH}");
+                return new SniffedRegion(
+                    barRect.Left, barRect.Top, barW, barH,
+                    (int)pid,
+                    "taskbar:" + className,
+                    "任务栏");
             }
 
-            // 桌面（Progman / WorkerW / SysListView32）：**v0.5.4 起不再返回 null**。
-            //
-            // 用户需求：光标放在桌面空白处时，应该框**整个屏幕**（QQ 就是这样）。
-            // 之前这里直接拒绝，导致桌面上悬停时完全没有框。
-            //
-            // 现在返回主显示器的整屏矩形。注意用**物理像素**的屏幕尺寸
-            // （GetPhysicalScreenSize），与覆盖层的坐标系一致。
+            // b) 桌面：框整个屏幕（物理像素，与覆盖层坐标系一致）
             if (IsDesktop(className))
             {
                 var (screenW, screenH) = GetPhysicalScreenSize();
@@ -169,81 +195,14 @@ public static class WindowSniffer
                     "整个屏幕");
             }
 
-            // v0.5.3 逐层下钻（对齐 QQ 的三档粒度）：
-            //   1. 光标在窗口**边缘带**内（标题栏 / 边框附近）→ 不钻，直接框整个窗口。
-            //      这就是 QQ 里「鼠标放到窗口最上面就能框整个软件」的手感。
-            //   2. 否则往下找最深的、包含光标的、尺寸可用的子窗口（框到局部，如资源管理器
-            //      的左侧树 / 右侧文件区）。
-            //   3. 钻不下去（Qt/自绘窗口没有任何子窗口，如微信）→ 保持顶层窗口。
-            //
-            // 注意**不要**按「覆盖整屏」拒绝：QQ 在全屏/最大化的窗口上同样能框选。
-            // 桌面与任务栏已由 IsDesktopOrShell 单独排除，不需要再用面积兜底。
-            var edgeBand = GetEdgeBand(root);
-            var rootBounds = GetBoundsOr(root, default);
-            var preferWholeWindow = IsInEdgeBand(rootBounds, point, edgeBand);
-
-            // 记住「顶层窗口」句柄：后面裁剪子窗口矩形时以它为界。
-            // 下钻会把 root 改成子窗口，所以必须在下钻前存下来。
-            var topRoot = root;
-
-            if (!preferWholeWindow)
-            {
-                var descended = DescendToDeepestChild(root, point, (uint)selfProcessId);
-                if (descended != IntPtr.Zero)
-                {
-                    root = descended;
-                    className = GetClassNameString(root);
-                    title = GetWindowTextString(root);
-                    LastClassName = className;
-                }
-            }
-            else
-            {
-                LastRejectReason = null;
-                Log.Debug($"嗅探：光标在窗口边缘带内（{edgeBand}px），框整个窗口 {className}");
-            }
-
+            // c) 普通窗口：**不再下钻**，直接取顶层窗口的完整边界。
+            //    全屏/最大化的窗口同样框（不做面积拒绝）。
             if (!TryGetVisibleBounds(root, out var rect))
             {
                 LastRejectReason = "取窗口边界失败";
                 return null;
             }
 
-            // ⚠ v0.5.3 修复：子窗口矩形必须**裁剪进顶层窗口的可见范围**。
-            //
-            // 实测问题（截图可见）：资源管理器里悬停到文件列表时，探到的
-            // DirectUIHWND 报 717x426，比窗口本身还宽——框伸到桌面上没有软件的空白处去了。
-            // 原因是 Win32 里子窗口的 GetWindowRect 报的是它**自己的**矩形，
-            // 而某些 DirectUI / 自绘容器会报一个比父窗口更大的"逻辑内容区"
-            // （它们在内部用滚动/虚拟化布局，内容可以比可视区大）。
-            //
-            // 用户看到的是"框到了一个根本没东西的地方"，这比不框更糟。
-            // 所以一律取子窗口矩形与顶层窗口矩形的**交集**。
-            // 交集为空说明子窗口完全在窗口外（已滚出可视区、或报了个离谱值），
-            // 退回顶层窗口的整框。
-            var topBounds = GetBoundsOr(topRoot, default);
-            if (topBounds.Right > topBounds.Left && topBounds.Bottom > topBounds.Top)
-            {
-                var clamped = Intersect(rect, topBounds);
-                if (clamped.Right > clamped.Left && clamped.Bottom > clamped.Top)
-                {
-                    if (clamped.Left != rect.Left || clamped.Top != rect.Top ||
-                        clamped.Right != rect.Right || clamped.Bottom != rect.Bottom)
-                    {
-                        Log.Debug($"嗅探：子窗口矩形 {rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top} " +
-                                  $"超出顶层窗口，已裁剪为 {clamped.Left},{clamped.Top} {clamped.Right - clamped.Left}x{clamped.Bottom - clamped.Top}");
-                    }
-                    rect = clamped;
-                }
-                else
-                {
-                    Log.Debug($"嗅探：子窗口完全落在顶层窗口外，退回顶层窗口整框");
-                    rect = topBounds;
-                    className = GetClassNameString(topRoot);
-                    title = GetWindowTextString(topRoot);
-                    LastClassName = className;
-                }
-            }
 
             var w = rect.Right - rect.Left;
             var h = rect.Bottom - rect.Top;
@@ -269,23 +228,6 @@ public static class WindowSniffer
         }
     }
 
-    /// <summary>
-    /// 两个矩形的交集。无交集时返回一个宽或高 &lt;= 0 的退化矩形（调用方据此判断）。
-    ///
-    /// 用途：把子窗口矩形裁进顶层窗口的可见范围。
-    /// 某些 DirectUI / 自绘容器会把子窗口报成比父窗口更大（内部虚拟滚动的内容区），
-    /// 不裁剪的话框会伸到窗口外的桌面空白处。
-    /// </summary>
-    private static RECT Intersect(RECT a, RECT b)
-    {
-        return new RECT
-        {
-            Left = Math.Max(a.Left, b.Left),
-            Top = Math.Max(a.Top, b.Top),
-            Right = Math.Min(a.Right, b.Right),
-            Bottom = Math.Min(a.Bottom, b.Bottom),
-        };
-    }
 
     /// <summary>
     /// 取窗口的「边缘带」宽度（物理像素）。
@@ -296,137 +238,6 @@ public static class WindowSniffer
     /// </summary>
     private const int EdgeBandPx = 32;
 
-    /// <summary>
-    /// 取该窗口的边缘带宽度。固定 <see cref="EdgeBandPx"/>，做成方法是为了
-    /// 将来要按 DPI 或窗口类型调整时只改一处。
-    /// </summary>
-    private static int GetEdgeBand(IntPtr hwnd) => EdgeBandPx;
-
-    /// <summary>
-    /// 点是否落在窗口的**边缘带**内（距四边都小于 <paramref name="band"/>）。
-    ///
-    /// 这是 QQ「鼠标放到窗口最上面就能框整个软件」的判定：
-    /// 光标贴着标题栏/边框时，用户要的是整个窗口，不是里面某个控件。
-    /// 不下钻就不会钻到 32px 高的标题栏子窗口上。
-    /// </summary>
-    private static bool IsInEdgeBand(RECT rect, POINT point, int band)
-    {
-        if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
-        if (band <= 0) return false;
-
-        // 上 / 下 / 左 / 右任一侧进入边缘带即算
-        if (point.Y - rect.Top < band) return true;
-        if (rect.Bottom - point.Y < band) return true;
-        if (point.X - rect.Left < band) return true;
-        if (rect.Right - point.X < band) return true;
-
-        return false;
-    }
-
-    /// <summary>
-    /// 从 <paramref name="root"/> 往下逐层找**最深的、包含该点、尺寸仍可用**的子窗口。
-    ///
-    /// 这是 QQ 截图手感的关键一层：只框顶层窗口时，光标悬停在记事本里框住的是整个记事本；
-    /// 逐层下钻后能框到编辑器正文区、某个按钮、某个面板。
-    ///
-    /// 算法：每层用 <c>EnumChildWindows</c> 遍历直接子窗口，
-    /// 找第一个「可见 + 包含该点 + 尺寸 >= MinSizePx」的，然后进到它里面再找一层。
-    /// 一直走到没有更深的候选为止。
-    ///
-    /// 三条防呆（都是从"框错比不框更糟"出发的）：
-    /// 1. **必须有界**：最多下钻 <see cref="MaxDescendDepth"/> 层，防止异常窗口树死循环；
-    /// 2. **尺寸不能变小到不可用**：子窗口小于 <see cref="MinSizePx"/> 就不下钻，
-    ///    否则会框到 1px 的分隔条上；
-    /// 3. **面积不能反而变大**：子窗口若比父窗口还大（某些自绘宿主会这样报），
-    ///    采信它等于把框放大，宁可不钻。
-    /// </summary>
-    /// <returns>最深的可用子窗口；没有则 <see cref="IntPtr.Zero"/>。</returns>
-    private static IntPtr DescendToDeepestChild(IntPtr root, POINT point, uint selfProcessId)
-    {
-        var current = root;
-        if (!TryGetVisibleBounds(current, out var currentRect)) return IntPtr.Zero;
-
-        for (var depth = 0; depth < MaxDescendDepth; depth++)
-        {
-            var next = FindContainingChild(current, point, selfProcessId, currentRect);
-            if (next == IntPtr.Zero) break;
-
-            current = next;
-            currentRect = GetBoundsOr(next, currentRect);
-        }
-
-        // 一层都没钻下去就返回 Zero（调用方据此保留原 root）
-        return current == root ? IntPtr.Zero : current;
-    }
-
-    /// <summary>
-    /// 在 <paramref name="parent"/> 的**直接子窗口**里找第一个满足条件的。
-    /// 条件：可见、属于别的进程、包含该点、尺寸 >= MinSizePx、且不比父窗口大。
-    /// </summary>
-    private static IntPtr FindContainingChild(
-        IntPtr parent, POINT point, uint selfProcessId, RECT parentRect)
-    {
-        var found = IntPtr.Zero;
-        var parentArea = (long)(parentRect.Right - parentRect.Left) * (parentRect.Bottom - parentRect.Top);
-
-        // EnumChildWindows 的回调里不能直接 return，用一个闭包变量记结果。
-        // 注意：回调返回 false 会**终止枚举**，这里用 true + 提前记录来"停下"。
-        EnumChildProc callback = (child, _) =>
-        {
-            if (found != IntPtr.Zero) return false;   // 已找到，停止枚举
-
-            if (!IsWindowVisible(child)) return true;
-
-            GetWindowThreadProcessId(child, out var pid);
-            if (pid == selfProcessId) return true;
-
-            if (!TryGetVisibleBounds(child, out var r)) return true;
-
-            // 必须包含光标
-            if (point.X < r.Left || point.X >= r.Right) return true;
-            if (point.Y < r.Top || point.Y >= r.Bottom) return true;
-
-            var w = r.Right - r.Left;
-            var h = r.Bottom - r.Top;
-            if (w < MinSizePx || h < MinSizePx) return true;
-
-            // 子窗口不能比父窗口大（某些自绘宿主会把子窗口报成整屏）
-            var area = (long)w * h;
-            if (parentArea > 0 && area > parentArea) return true;
-
-            found = child;
-            return false;
-        };
-
-        try
-        {
-            EnumChildWindows(parent, callback, IntPtr.Zero);
-        }
-        catch
-        {
-            // 枚举失败就当没有子窗口，退回父窗口
-        }
-
-        return found;
-    }
-
-    /// <summary>取窗口边界；拿不到就沿用调用方给的兜底值。</summary>
-    private static RECT GetBoundsOr(IntPtr hwnd, RECT fallback)
-        => TryGetVisibleBounds(hwnd, out var r) ? r : fallback;
-
-    /// <summary>
-    /// 从 (<paramref name="point"/>) 命中处开始，按 Z 序**向下**找第一个不属于
-    /// <paramref name="selfProcessId"/> 的顶层窗口。
-    ///
-    /// 用途：截图遮罩层自己覆盖整屏，<c>WindowFromPoint</c> 永远先命中它。
-    /// 不穿透的话自动嗅探就是死功能（v0.5.0 实测：日志里全是「命中自身进程」）。
-    ///
-    /// 实现：<c>GetTopWindow</c> 拿到 Z 序最顶，再 <c>GetWindow(GW_HWNDNEXT)</c> 逐个往下；
-    /// 对每个候选先判可见、再用 <c>GetWindowRect</c> 做点在矩形内的粗筛，
-    /// 最后用 <c>GetWindowThreadProcessId</c> 排除我方进程。
-    ///
-    /// 为什么不用 <c>ChildWindowFromPointEx(CWP_SKIPINVISIBLE)</c>：那个只在**指定父窗口的
-    /// 直接子窗口**里找，跨窗口无法穿透；而遮罩层是桌面的顶层子窗口，必须走 Z 序枚举。
     /// </summary>
     /// <returns>找到的窗口句柄；没有则 <see cref="IntPtr.Zero"/>。</returns>
     private static IntPtr FindWindowBeneath(POINT point, uint selfProcessId)
@@ -736,14 +547,7 @@ public static class WindowSniffer
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
 
-    /// <summary>EnumChildWindows 的回调签名。</summary>
-    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
-
-    /// <summary>遍历某窗口的**直接子窗口**（不递归）。返回 false 终止枚举。</summary>
-    [DllImport("user32.dll")]
-    private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
-
-    /// <summary>取窗口的 DPI（Win10 1607+）。96 = 100%，120 = 125%。</summary>
+        /// <summary>取窗口的 DPI（Win10 1607+）。96 = 100%，120 = 125%。</summary>
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
