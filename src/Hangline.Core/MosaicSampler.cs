@@ -30,29 +30,59 @@ public readonly record struct PixelCrop(byte[] Pixels, int X, int Y, int Width, 
 public static class MosaicSampler
 {
     /// <summary>
+    /// 求「块 ∩ 图像」的交集矩形。返回 false 表示这块完全落在图像外（一个像素都没有）。
+    ///
+    /// 为什么必须是 public：预览要知道**该用哪个矩形**画色块。若只拿到平均色而不知道
+    /// 裁决后的落点，一块跨在图右边缘上的 block 会被预览画成整块（伸出图外，压在黑边上），
+    /// 而烘焙只填图内那半块——两者立刻不一致。
+    /// </summary>
+    public static bool TryIntersect(
+        int srcW, int srcH, int x, int y, int w, int h, out Rect2 area)
+    {
+        area = default;
+        if (srcW <= 0 || srcH <= 0) return false;
+        // 宽高非正 = 请求本身是空区域，不必再算。
+        if (w <= 0 || h <= 0) return false;
+
+        // 用 long 算右/下边界：x + w 在极端入参下会溢出 int。
+        var x0 = Math.Max(0, x);
+        var y0 = Math.Max(0, y);
+        var x1 = (int)Math.Min(srcW, (long)x + w);
+        var y1 = (int)Math.Min(srcH, (long)y + h);
+        if (x1 <= x0 || y1 <= y0) return false;
+
+        area = new Rect2(x0, y0, x1 - x0, y1 - y0);
+        return true;
+    }
+
+    /// <summary>
     /// 取 <paramref name="x"/>,<paramref name="y"/>,<paramref name="w"/>,<paramref name="h"/>
     /// 这块区域的 BGR(A) 平均值。区域会裁剪到图像边界。
     ///
-    /// 返回 <c>(0,0,0,0)</c> 表示这块与图像没有任何交集——调用方应当<b>跳过绘制</b>，
+    /// <b>返回 null 表示这块与图像没有任何交集</b>——调用方应当跳过绘制，
     /// 而不是画一块全透明（烘焙时那块也一个像素都不会改，跳过才是同一语义）。
-    /// 需要区分「没交集」与「平均色恰好是 0」时用 <see cref="TryAverageColor"/>。
+    ///
+    /// 之所以用可空返回值而不是「返回 (0,0,0,0) 当哨兵」：纯黑不透明的块是合法结果，
+    /// 拿它当哨兵会让"图外"与"纯黑"混为一谈，预览会在图外画出一排黑块。
     /// </summary>
     /// <param name="source">BGRA32 像素缓冲（长度应为 srcW*srcH*4）。</param>
     /// <param name="srcW">源图宽。</param>
     /// <param name="srcH">源图高。</param>
-    public static (byte B, byte G, byte R, byte A) AverageColor(
+    public static (byte B, byte G, byte R, byte A)? AverageColor(
         byte[] source, int srcW, int srcH, int x, int y, int w, int h)
     {
-        TryAverageColor(source, srcW, srcH, x, y, w, h, out var color);
-        return color;
+        return TryAverageColor(source, srcW, srcH, x, y, w, h, out var color)
+            ? color
+            : null;
     }
 
     /// <summary>
-    /// 同 <see cref="AverageColor"/>，但用返回值区分「取到了」与「块完全在图外」。
+    /// 同 <see cref="AverageColor"/>，但用 bool 返回值区分「取到了」与「块完全在图外」。
     ///
     /// 累加用 <c>long</c>：4K×4K 的整块区域上限是 1600 万像素 × 255 ≈ 4.3e9，
     /// 已经越过 <c>int</c> 上限，用 int 累加会静默溢出成负数再截断成错误的颜色。
-    /// 单块（blockSize 一般 ≤ 34）其实int 够用，但这里是公共函数，不能假设调用方的块大小。
+    /// 单块（blockSize 一般 ≤ 34）其实 int 够用，但这是公共函数，
+    /// 不能假设调用方只拿它取不超过 34px 的小块。
     /// </summary>
     public static bool TryAverageColor(
         byte[] source, int srcW, int srcH, int x, int y, int w, int h,
@@ -64,21 +94,21 @@ public static class MosaicSampler
         // 长度不足时宁可返回「没取到」，也不越界读（调用方传错尺寸不该炸进程）。
         if (source.Length < (long)srcW * srcH * 4) return false;
 
-        // 裁剪到图像边界。用 long 算右/下边界：x + w 在极端入参下会溢出 int。
-        var x0 = Math.Max(0, x);
-        var y0 = Math.Max(0, y);
-        var x1 = (int)Math.Min(srcW, (long)x + w);
-        var y1 = (int)Math.Min(srcH, (long)y + h);
-        if (x1 <= x0 || y1 <= y0) return false;
+        if (!TryIntersect(srcW, srcH, x, y, w, h, out var area)) return false;
+
+        var ax0 = (int)area.X;
+        var ay0 = (int)area.Y;
+        var ax1 = (int)(area.X + area.Width);
+        var ay1 = (int)(area.Y + area.Height);
 
         long sumB = 0, sumG = 0, sumR = 0, sumA = 0;
         long count = 0;
         var stride = srcW * 4;
 
-        for (var yy = y0; yy < y1; yy++)
+        for (var yy = ay0; yy < ay1; yy++)
         {
             var row = yy * stride;
-            for (var xx = x0; xx < x1; xx++)
+            for (var xx = ax0; xx < ax1; xx++)
             {
                 var i = row + xx * 4;
                 sumB += source[i];
@@ -89,13 +119,36 @@ public static class MosaicSampler
             }
         }
 
-        // count 一定 > 0（上面已排除空区域）。
+        // count 一定 > 0（TryIntersect 已排除空区域）。
         color = (
             (byte)(sumB / count),
             (byte)(sumG / count),
             (byte)(sumR / count),
             (byte)(sumA / count));
         return true;
+    }
+
+    /// <summary>
+    /// 采样一个马赛克块：同时给出**裁剪后的落点**与**平均色**。
+    ///
+    /// 这是预览与烘焙的公共入口：烘焙拿 <paramref name="area"/> 决定改哪些像素，
+    /// 预览拿它决定画多大的色块。两边用同一个函数，裁剪规则就不可能分叉。
+    /// </summary>
+    public static bool TrySampleTile(
+        byte[] source, int srcW, int srcH, MosaicTile tile,
+        out Rect2 area, out (byte B, byte G, byte R, byte A) color)
+    {
+        area = default;
+        color = default;
+        if (!TryIntersect(srcW, srcH, tile.X, tile.Y, tile.Width, tile.Height, out area))
+        {
+            return false;
+        }
+
+        return TryAverageColor(
+            source, srcW, srcH,
+            (int)area.X, (int)area.Y, (int)area.Width, (int)area.Height,
+            out color);
     }
 
     /// <summary>

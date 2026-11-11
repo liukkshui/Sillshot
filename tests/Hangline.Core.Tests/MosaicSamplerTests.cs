@@ -143,4 +143,229 @@ public class MosaicSamplerTests
         Assert.Equal(33, c.Value.R);
         Assert.Equal(44, c.Value.A);
     }
+
+    // ---------------- v0.5.1 新增：裁剪后落点（预览与烘焙共用的关键） ----------------
+
+    [Fact]
+    public void 交集完全在图内时原样返回()
+    {
+        var ok = MosaicSampler.TryIntersect(100, 100, 10, 20, 30, 40, out var area);
+
+        Assert.True(ok);
+        Assert.Equal(10, area.X);
+        Assert.Equal(20, area.Y);
+        Assert.Equal(30, area.Width);
+        Assert.Equal(40, area.Height);
+    }
+
+    [Fact]
+    public void 交集在右边缘被裁掉()
+    {
+        // 请求 x=90 宽 20：图宽 100，只能拿到 90..100 这 10 像素
+        var ok = MosaicSampler.TryIntersect(100, 100, 90, 0, 20, 10, out var area);
+
+        Assert.True(ok);
+        Assert.Equal(90, area.X);
+        Assert.Equal(10, area.Width);
+    }
+
+    [Fact]
+    public void 交集在左边缘被裁掉且原点右移()
+    {
+        // 请求 x=-5 宽 15：实际拿到 0..10，**原点必须是 0 而不是 -5**
+        // ——预览按这个原点定位，否则会把原图铺到图外。
+        var ok = MosaicSampler.TryIntersect(100, 100, -5, 0, 15, 10, out var area);
+
+        Assert.True(ok);
+        Assert.Equal(0, area.X);
+        Assert.Equal(10, area.Width);
+    }
+
+    [Fact]
+    public void 交集四边都越界时夹到整图()
+    {
+        var ok = MosaicSampler.TryIntersect(100, 50, -20, -20, 500, 500, out var area);
+
+        Assert.True(ok);
+        Assert.Equal(0, area.X);
+        Assert.Equal(0, area.Y);
+        Assert.Equal(100, area.Width);
+        Assert.Equal(50, area.Height);
+    }
+
+    [Fact]
+    public void 交集完全越界返回false()
+    {
+        Assert.False(MosaicSampler.TryIntersect(100, 100, 200, 200, 10, 10, out _));
+        Assert.False(MosaicSampler.TryIntersect(100, 100, -50, 0, 10, 10, out _));
+        // 贴着右边缘但宽度为 0：仍然算空
+        Assert.False(MosaicSampler.TryIntersect(100, 100, 100, 0, 10, 10, out _));
+    }
+
+    [Fact]
+    public void 交集尺寸非正返回false()
+    {
+        Assert.False(MosaicSampler.TryIntersect(100, 100, 0, 0, 0, 10, out _));
+        Assert.False(MosaicSampler.TryIntersect(100, 100, 0, 0, 10, 0, out _));
+        Assert.False(MosaicSampler.TryIntersect(0, 0, 0, 0, 10, 10, out _));
+    }
+
+    // ---------------- v0.5.1 新增：块采样（预览需要落点 + 平均色） ----------------
+
+    [Fact]
+    public void 块采样返回裁剪后落点与平均色()
+    {
+        var buf = Solid(50, 50, 0x10, 0x20, 0x30);
+
+        var ok = MosaicSampler.TrySampleTile(
+            buf, 50, 50, new MosaicTile(45, 45, 10, 10), out var area, out var color);
+
+        Assert.True(ok);
+        // 只覆盖 45..50 这 5×5
+        Assert.Equal(45, area.X);
+        Assert.Equal(5, area.Width);
+        Assert.Equal(5, area.Height);
+        Assert.Equal(0x10, color.B);
+        Assert.Equal(0x20, color.G);
+        Assert.Equal(0x30, color.R);
+    }
+
+    [Fact]
+    public void 块完全在图外时采样失败()
+    {
+        var buf = Solid(10, 10, 100, 100, 100);
+
+        var ok = MosaicSampler.TrySampleTile(
+            buf, 10, 10, new MosaicTile(50, 50, 10, 10), out _, out _);
+
+        Assert.False(ok);
+    }
+
+    /// <summary>
+    /// **预览与烘焙一致的关键不变量**：同一块用 TrySampleTile 拿到的平均色，
+    /// 必须等于把这块裁出来再对整块求平均的结果。
+    ///
+    /// 这条守的是"预览画什么色、烘焙就填什么色"——两边都走 TrySampleTile，
+    /// 只要它自身在"先裁再平均"和"直接平均"之间不一致，两块就会差几级灰。
+    /// </summary>
+    [Fact]
+    public void 块采样与裁剪后求平均一致()
+    {
+        // 造一张有渐变的图，避免纯色掩盖取整误差
+        const int W = 40, H = 40;
+        var buf = new byte[W * H * 4];
+        for (var y = 0; y < H; y++)
+        {
+            for (var x = 0; x < W; x++)
+            {
+                var i = (y * W + x) * 4;
+                buf[i] = (byte)(x * 6 % 256);
+                buf[i + 1] = (byte)(y * 6 % 256);
+                buf[i + 2] = (byte)((x + y) * 3 % 256);
+                buf[i + 3] = 255;
+            }
+        }
+
+        var tile = new MosaicTile(35, 35, 10, 10);   // 跨右/下边缘
+        Assert.True(MosaicSampler.TrySampleTile(buf, W, H, tile, out var area, out var color));
+
+        // 用裁剪后的矩形再求一次平均，必须与块采样一致
+        var again = MosaicSampler.AverageColor(
+            buf, W, H, (int)area.X, (int)area.Y, (int)area.Width, (int)area.Height);
+
+        Assert.NotNull(again);
+        Assert.Equal(color.B, again!.Value.B);
+        Assert.Equal(color.G, again.Value.G);
+        Assert.Equal(color.R, again.Value.R);
+        Assert.Equal(color.A, again.Value.A);
+    }
+
+    [Fact]
+    public void 块采样边界与求平均边界一致()
+    {
+        // 越界块：TrySampleTile 的落点必须与 AverageColor 的裁剪口径完全一致，
+        // 否则预览会画一块、烘焙改另一块。
+        var buf = Solid(30, 30, 7, 8, 9);
+
+        Assert.True(MosaicSampler.TrySampleTile(
+            buf, 30, 30, new MosaicTile(-5, -5, 10, 10), out var area, out _));
+
+        Assert.Equal(0, area.X);
+        Assert.Equal(0, area.Y);
+        Assert.Equal(5, area.Width);
+        Assert.Equal(5, area.Height);
+    }
+
+    // ---------------- v0.5.1 新增：裁剪（橡皮擦预览要露出原图） ----------------
+
+    [Fact]
+    public void 裁剪出来的像素与原图对应区域逐字节相同()
+    {
+        const int W = 8, H = 8;
+        var buf = new byte[W * H * 4];
+        for (var i = 0; i < W * H; i++)
+        {
+            buf[i * 4] = (byte)i;
+            buf[i * 4 + 1] = (byte)(i * 2);
+            buf[i * 4 + 2] = (byte)(i * 3);
+            buf[i * 4 + 3] = 255;
+        }
+
+        var crop = MosaicSampler.Crop(buf, W, H, 2, 3, 4, 2);
+
+        Assert.False(crop.IsEmpty);
+        Assert.Equal(2, crop.X);
+        Assert.Equal(3, crop.Y);
+        Assert.Equal(4, crop.Width);
+        Assert.Equal(2, crop.Height);
+
+        // 逐行逐像素核对：擦除预览用的就是这份字节，错一位就会"露出别人的像素"
+        for (var y = 0; y < crop.Height; y++)
+        {
+            for (var x = 0; x < crop.Width; x++)
+            {
+                var src = ((crop.Y + y) * W + (crop.X + x)) * 4;
+                var dst = (y * crop.Width + x) * 4;
+                for (var c = 0; c < 4; c++)
+                {
+                    Assert.Equal(buf[src + c], crop.Pixels[dst + c]);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void 裁剪越界时被夹进图像()
+    {
+        var buf = Solid(10, 10, 1, 2, 3);
+
+        var crop = MosaicSampler.Crop(buf, 10, 10, -20, -20, 500, 500);
+
+        Assert.False(crop.IsEmpty);
+        Assert.Equal(0, crop.X);
+        Assert.Equal(0, crop.Y);
+        Assert.Equal(10, crop.Width);
+        Assert.Equal(10, crop.Height);
+        Assert.Equal(10 * 10 * 4, crop.Pixels.Length);
+    }
+
+    [Fact]
+    public void 裁剪完全越界时是空结果()
+    {
+        var buf = Solid(10, 10, 1, 2, 3);
+
+        var crop = MosaicSampler.Crop(buf, 10, 10, 100, 100, 10, 10);
+
+        Assert.True(crop.IsEmpty);
+        Assert.Empty(crop.Pixels);
+    }
+
+    [Fact]
+    public void 裁剪退化输入不崩()
+    {
+        Assert.True(MosaicSampler.Crop(null!, 10, 10, 0, 0, 5, 5).IsEmpty);
+        Assert.True(MosaicSampler.Crop(new byte[4], 10, 10, 0, 0, 5, 5).IsEmpty);
+        Assert.True(MosaicSampler.Crop(new byte[4], 0, 0, 0, 0, 5, 5).IsEmpty);
+        Assert.True(MosaicSampler.Crop(new byte[4], 10, 10, 0, 0, 0, 0).IsEmpty);
+    }
 }

@@ -83,19 +83,16 @@ public partial class EditorOverlay : Window
     private readonly UndoStack<Annotation> _annotations = new();
 
     /// <summary>
-    /// 源图的 BGRA 像素缓存（v0.5.1），供**马赛克预览**取平均色用。
+    /// 源图快照（v0.5.1），供**马赛克预览**取平均色与**橡皮擦预览**露出原图。
     ///
-    /// 为什么缓存：马赛克预览每画一个块都要读源图像素，而 <c>BitmapSource.CopyPixels</c>
-    /// 是在首次访问时惰性拷一次的成本。一次涂抹会产生上千个块，
-    /// 逐块 CopyPixels 会卡死，所以进来时转一次存起来。
+    /// 为什么集中成一个对象：两条预览路径都要读原图像素，而
+    /// <c>BitmapSource.CopyPixels</c> 是整图级别的成本。一次涂抹会产生上千个块，
+    /// 逐块 CopyPixels 会卡死，所以进来时转一次、两边共用。
     ///
-    /// 惰性初始化：只有真的用了马赛克工具才转，不做无谓开销。
+    /// 惰性初始化：只有真的用了马赛克/橡皮才转，不做无谓开销。
+    /// 为 null 表示转不出来（内存不足、格式异常）——两条预览都会各自退回占位画法。
     /// </summary>
-    private byte[]? _sourcePixels;
-
-    /// <summary>源图的像素宽高（与 <see cref="_sourcePixels"/> 配套）。</summary>
-    private int _sourcePixelWidth;
-    private int _sourcePixelHeight;
+    private SourceFrame? _frame;
 
     private EditorTool _tool = EditorTool.None;
     private BitmapSource? _result;
@@ -114,8 +111,31 @@ public partial class EditorOverlay : Window
     /// <summary>涂抹马赛克的笔刷半径（图像像素）。</summary>
     private const double MosaicRadius = 14;
 
-    /// <summary>马赛克块大小（图像像素）。</summary>
-    private const int MosaicBlock = 9;
+    /// <summary>
+    /// 马赛克**强度**（0..1，v0.5.1 Task 3）。
+    ///
+    /// 为什么改成强度而不是直接写块大小：块大小原本硬编码 9，与滤镜族
+    /// （<see cref="ImageFilters.MosaicBlockSize"/> 由 strength 推导）用了两套口径——
+    /// 用户把滤镜强度调到 0.5 得到块 10，涂马赛克却拿到块 9，两种"马赛克"看起来不一样。
+    /// 现在统一走 <see cref="ImageFilters.MosaicBlockSize"/>，块大小只有一个来源。
+    ///
+    /// 取 0.5 的理由：<c>round(2 + 0.5*16) = 10</c>，与 Snow Shot 滤镜默认强度下的块径对齐，
+    /// 也接近旧的 9（观感不跳变）。
+    /// </summary>
+    private const double MosaicStrength = 0.5;
+
+    /// <summary>
+    /// 马赛克块大小（图像像素，v0.5.1 Task 3）。
+    ///
+    /// 由 <see cref="MosaicStrength"/> 经 <see cref="ImageFilters.MosaicBlockSize"/> **推导**，
+    /// 与矩形/画笔滤镜的块划分同源。默认值 = <c>max(2, round(2 + 0.5*16))</c> = 10。
+    ///
+    /// 用 <c>static readonly</c> 而不是 <c>const</c>：<see cref="ImageFilters.MosaicBlockSize"/>
+    /// 要做 NaN/上下限夹取，不是编译期常量。硬写一个 9 或 10 的字面量就会在下一次调强度时
+    /// 静默失配——正是「两种马赛克看起来不一样」这类 bug 的来源。
+    /// 它只出现在运行时表达式里（构造标注、算预览块），不需要编译期常量性。
+    /// </summary>
+    private static readonly int MosaicBlock = ImageFilters.MosaicBlockSize(MosaicStrength);
 
     /// <summary>
     /// 画笔擦除的笔刷**半径**（图像像素）。
@@ -1704,12 +1724,10 @@ public partial class EditorOverlay : Window
             case EditorTool.Mosaic:
                 if (_mosaicPoints is { Count: > 0 })
                 {
-                    // v0.5.1：把源图像素一起传进去，预览才能画真实马赛克
+                    // v0.5.1：把源图快照一起传进去，预览才能画真实马赛克
                     // （以前只传轨迹，预览只能画灰块占位）。
-                    EnsureSourcePixels();
                     _annotations.Push(new MosaicAnnotation(
-                        _mosaicPoints.ToList(), MosaicRadius, MosaicBlock,
-                        _sourcePixels, _sourcePixelWidth, _sourcePixelHeight));
+                        _mosaicPoints.ToList(), MosaicRadius, MosaicBlock, EnsureFrame()));
                     UpdateUndoButtons();
                 }
                 _mosaicPoints = null;
@@ -1774,15 +1792,17 @@ public partial class EditorOverlay : Window
             // 擦除不是涂白：它只是让框内其它标注在烘焙时被剔除，撤销掉就会重新出现。
             // 所以这里用的还是 PushIfMeaningful——"太小就丢弃"的判据一样成立。
             case EditorTool.RectEraser:
-                PushIfMeaningful(new RectEraserAnnotation(RectFrom(startPx, endPx)));
+                // v0.5.1：带上源图快照，预览才能"擦掉后露出原图"。
+                PushIfMeaningful(new RectEraserAnnotation(RectFrom(startPx, endPx), EnsureFrame()));
                 break;
 
             case EditorTool.PenEraser:
                 // 单点轨迹擦不掉任何东西（没有线段可覆盖标注中心），等同误触，直接丢弃。
                 if (_penEraserPoints is { Count: > 1 })
                 {
+                    // v0.5.1：带上源图快照，沿轨迹露出原图。
                     _annotations.Push(new PenEraserAnnotation(
-                        _penEraserPoints.ToList(), PenEraserRadius));
+                        _penEraserPoints.ToList(), PenEraserRadius, EnsureFrame()));
                     UpdateUndoButtons();
                 }
                 _penEraserPoints = null;
@@ -1967,40 +1987,101 @@ public partial class EditorOverlay : Window
     }
 
     /// <summary>
-    /// 惰性把源图转成 BGRA 字节数组（v0.5.1），供马赛克预览采样。
+    /// 惰性把源图转成 BGRA 像素 + 位图快照（v0.5.1），供马赛克/橡皮擦预览共用。
     ///
-    /// 只在首次用马赛克时转一次。转失败（内存不足、格式异常）就保持 null，
-    /// 马赛克预览会退回灰块占位——不能因为"预览优化"把工具弄挂。
+    /// 只在首次用到时转一次。转失败（内存不足、格式异常）就保持 null，
+    /// 两条预览各自退回占位画法——不能因为"预览优化"把画标注这件事弄挂。
+    ///
+    /// 返回当前快照（可能为 null），调用方直接拿去传给标注构造函数。
     /// </summary>
-    private void EnsureSourcePixels()
+    private SourceFrame? EnsureFrame()
     {
-        if (_sourcePixels is not null) return;
+        if (_frame is not null) return _frame;
 
         try
         {
-            var w = _source.PixelWidth;
-            var h = _source.PixelHeight;
-            if (w <= 0 || h <= 0) return;
-
-            // 统一转 Bgra32：源图可能是 Pbgra32 / Bgr24 / 各种格式，
-            // MosaicSampler 只认 BGRA 四通道。
-            var converted = _source.Format == PixelFormats.Bgra32
-                ? _source
-                : new FormatConvertedBitmap(_source, PixelFormats.Bgra32, null, 0);
-
-            var stride = w * 4;
-            var buffer = new byte[stride * h];
-            converted.CopyPixels(buffer, stride, 0);
-
-            _sourcePixelWidth = w;
-            _sourcePixelHeight = h;
-            _sourcePixels = buffer;
+            _frame = SourceFrame.FromBitmap(_source);
         }
         catch (Exception ex)
         {
-            Hangline.Diagnostics.Log.Debug($"源图像素缓存失败（马赛克预览退回灰块）：{ex.GetType().Name}");
-            _sourcePixels = null;
+            // 只记类型不记堆栈：这条日志在拖动路径上，不需要噪音。
+            Hangline.Diagnostics.Log.Debug(
+                $"源图快照失败（马赛克/橡皮预览退回占位画法）：{ex.GetType().Name}");
+            _frame = null;
         }
+
+        return _frame;
+    }
+
+    /// <summary>
+    /// 收集列表里所有擦除标注的区域（v0.5.1），与 <see cref="AnnotationRenderer"/> 同一口径。
+    /// 没有擦除标注时返回空列表，让 <see cref="EraseMask.Filter"/> 走"原样返回"的快路径。
+    /// </summary>
+    private static IReadOnlyList<EraseRegion> ErasersOf(IReadOnlyList<Annotation> annotations)
+    {
+        var regions = new List<EraseRegion>();
+        foreach (var a in annotations)
+        {
+            if (a is EraserAnnotation e) regions.Add(e.ToRegion());
+        }
+        return regions;
+    }
+
+    /// <summary>
+    /// 「标注 + 它在快照里的原始下标」的薄包装。
+    ///
+    /// 为什么不是 <c>(Annotation, int)</c> 元组：<see cref="EraseMask.Filter{T}"/> 有
+    /// <c>T : class</c> 约束（它要判断 null），元组是值类型，过不了。
+    /// 用引用类型包一层即可，同时让"原始下标"这件事在类型上显式存在。
+    /// </summary>
+    private sealed record IndexedAnnotation(Annotation Annotation, int OriginalIndex);
+
+    /// <summary>
+    /// 算出真正要画的标注（v0.5.1），并带回每项的**原始下标**。
+    ///
+    /// 带回原始下标是因为选中高亮（<see cref="_selectedIndices"/>）按原始下标判断，
+    /// 而剔除会让下标错位——过滤后直接用 i 会高亮错的标注。
+    ///
+    /// 剔除逻辑必须与 <see cref="AnnotationRenderer.Bake"/> 完全一致：
+    /// 同一个 <see cref="EraseMask.Filter"/>、同一个"水印不可擦"判据、
+    /// 同样在最后去掉擦除标注自身。否则预览与烘焙会不一致。
+    ///
+    /// 实现上先把「标注 + 原始下标」包成对象再交给 Filter：
+    /// Filter 保序，所以包装里的下标天然跟着走，不需要事后按引用反查
+    /// （反查既慢，也依赖"Filter 返回的就是原对象"这个隐含前提）。
+    /// </summary>
+    private static List<(Annotation Annotation, int OriginalIndex)> ResolveVisible(
+        IReadOnlyList<Annotation> snapshot, IReadOnlyList<EraseRegion> eraseRegions)
+    {
+        var pairs = new List<IndexedAnnotation>(snapshot.Count);
+        for (var i = 0; i < snapshot.Count; i++)
+        {
+            pairs.Add(new IndexedAnnotation(snapshot[i], i));
+        }
+
+        // 没有擦除标注：只去掉擦除标注自身（它们本来就不画）。
+        // 走这条快路径与烘焙的 erasers.Count == 0 分支语义一致。
+        IReadOnlyList<IndexedAnnotation> kept = pairs;
+        if (eraseRegions.Count > 0)
+        {
+            kept = EraseMask.Filter(
+                pairs,
+                eraseRegions,
+                p => new Rect2(
+                    p.Annotation.Bounds.X, p.Annotation.Bounds.Y,
+                    p.Annotation.Bounds.Width, p.Annotation.Bounds.Height),
+                // 水印显式不可擦除——与 AnnotationRenderer.Bake 的同一判据。
+                p => p.Annotation is WatermarkAnnotation);
+        }
+
+        var result = new List<(Annotation, int)>(kept.Count);
+        foreach (var p in kept)
+        {
+            // 擦除标注自身不画：它的边界提示由 RenderHint 单独补。
+            if (p.Annotation is EraserAnnotation) continue;
+            result.Add((p.Annotation, p.OriginalIndex));
+        }
+        return result;
     }
 
     private void PushIfMeaningful(Annotation a)
@@ -2113,30 +2194,58 @@ public partial class EditorOverlay : Window
             && _selectedIndices.Count > 0
             && (Math.Abs(_dragDelta.X) > 0 || Math.Abs(_dragDelta.Y) > 0);
 
-        for (var i = 0; i < snapshotForRender.Count; i++)
+        // v0.5.1：**擦除的可见性靠"不画"，不能靠"盖住"**。
+        //
+        // 烘焙用的是 EraseMask.Filter：按中心点**无条件剔除**所有被覆盖的标注，
+        // 与层序无关。而画布是按栈序绘制的——若在栈序中间插一张原图贴图去遮挡，
+        // 只有**早于**擦除框的标注会被盖住，晚于它的仍画在贴图之上
+        // （实测：栈序 [A, 贴图, B] 里 B 会残留）。预览与烘焙立刻不一致。
+        //
+        // 这里复用烘焙的同一套剔除：被剔除的标注**不画**。画布底层本来就是原图
+        // （Preview 那张 Image），所以"不画"就等于"露出原图"，与烘焙严格等价，
+        // 还省掉了 CroppedBitmap 与坐标换算。
+        var eraseRegions = ErasersOf(snapshotForRender);
+
+        // 要绘制的标注 + 它们在 snapshotForRender 里的**原始下标**。
+        // 原始下标必须留着：选中高亮按它判断，过滤后下标会错位。
+        var toRender = ResolveVisible(snapshotForRender, eraseRegions);
+
+        foreach (var (annotation, originalIndex) in toRender)
         {
-            var a = snapshotForRender[i];
-            if (previewingDrag && _selectedIndices.Contains(i))
+            var a = annotation;
+            if (previewingDrag && _selectedIndices.Contains(originalIndex))
             {
                 a = a.Translate(_dragDelta.X, _dragDelta.Y);
             }
             a.Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
+        // 已提交擦除区的**极淡边界提示**（v0.5.1）。
+        //
+        // "不画"已经让原图露出来了，但用户仍需要知道自己之前在哪擦过（否则想调整只能试撤销）。
+        // 只画淡虚线边、**不填任何颜色**——一填色就又变回"盖住原图"的旧观感了。
+        foreach (var a in snapshotForRender)
+        {
+            if (a is EraserAnnotation e)
+            {
+                e.RenderHint(InkLayer, imgRect.X, imgRect.Y, scale);
+            }
+        }
+
         // 矩形类的拖动预览（矩形 / 矩形擦除 / 矩形滤镜）。
         // 箭头**不在**这里：它有自己的真实预览（见下方，Task 11），
         // 原来的虚线**矩形**框对箭头毫无意义（箭头不是矩形）。
+        //
+        // v0.5.1：矩形擦除**不走**这条虚线路径，改走下面的"露出原图"预览
+        // （蓝虚线正是用户抱怨的荧光笔观感）。
         if (_dragging && tentativeEnd is not null &&
-            (_tool == EditorTool.Rect ||
-             _tool == EditorTool.RectEraser || _tool == EditorTool.RectFilter))
+            (_tool == EditorTool.Rect || _tool == EditorTool.RectFilter))
         {
             var rect = RectFrom(_dragStart, tentativeEnd.Value);
-            // 矩形擦除/矩形滤镜的预览用各自的提示色（不是当前画笔色）：
-            // 它们提示"这块会被擦 / 会被处理"，与已提交的框保持同一颜色，
-            // 松手时才不会突然变样。
+            // 矩形滤镜的预览用它的提示色（不是当前画笔色）：提示"这块会被处理"，
+            // 与已提交的框保持同一颜色，松手时才不会突然变样。
             var strokeColor = _tool switch
             {
-                EditorTool.RectEraser => EraserAnnotation.HintColor,
                 EditorTool.RectFilter => FilterAnnotation.HintColor,
                 _ => _color,
             };
@@ -2152,6 +2261,18 @@ public partial class EditorOverlay : Window
             Canvas.SetLeft(preview, rect.X);
             Canvas.SetTop(preview, rect.Y);
             InkLayer.Children.Add(preview);
+        }
+
+        // 矩形擦除拖动预览（v0.5.1）：**直接把原图那块铺回去**。
+        //
+        // 走 RectEraserAnnotation 的同一个渲染函数：预览的框和松手后提交的标注
+        // 用完全相同的画法，于是松手时画面不变——这正是"所见即所得"。
+        if (_dragging && tentativeEnd is not null && _tool == EditorTool.RectEraser)
+        {
+            new RectEraserAnnotation(
+                    RectFrom(ToSourcePixel(_dragStart), ToSourcePixel(tentativeEnd.Value)),
+                    EnsureFrame())
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
         // 箭头拖动预览（v0.4.1 Task 11）：**直接复用 ArrowAnnotation.Render**，
@@ -2206,43 +2327,24 @@ public partial class EditorOverlay : Window
             InkLayer.Children.Add(poly);
         }
 
-        // 画笔擦除预览：沿轨迹画一条半透明宽虚线，让用户看到橡皮压在哪。
-        // 宽度按笔刷半径算（2 × 半径 × 缩放 = 直径），与烘焙时真正覆盖的范围一致。
+        // 画笔擦除拖动预览（v0.5.1）：沿轨迹**把原图裁成一条带铺回去**。
+        //
+        // 走 PenEraserAnnotation 的同一个渲染函数，于是拖动时看到的就是松手后的效果。
+        // 这里刻意**不再**画半透明宽虚线——那正是用户说的"像荧光笔"。
         if (_dragging && _tool == EditorTool.PenEraser && tentativePenEraser is { Count: > 1 })
         {
-            var poly = new Polyline
-            {
-                Stroke = new SolidColorBrush(EraserAnnotation.HintColor),
-                StrokeThickness = Math.Max(1.5, 2 * PenEraserRadius * scale),
-                StrokeDashArray = new DoubleCollection { 5, 4 },
-                StrokeLineJoin = PenLineJoin.Round,
-                IsHitTestVisible = false,
-            };
-            foreach (var pt in tentativePenEraser)
-            {
-                var c = ToCanvasPoint(pt.X, pt.Y);
-                poly.Points.Add(c);
-            }
-            InkLayer.Children.Add(poly);
+            new PenEraserAnnotation(tentativePenEraser, PenEraserRadius, EnsureFrame())
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
-        // 马赛克预览：把涂过的块半透明地盖上去，让用户看到涂到哪了
+        // 马赛克预览（v0.5.1）：**直接画真实像素化结果**，不再是灰块占位。
+        //
+        // 复用 MosaicAnnotation.Render：它逐块调 MosaicSampler 取平均色，
+        // 与烘焙阶段的 AnnotationRenderer.PixelateRect 是同一个函数。
         if (_dragging && _tool == EditorTool.Mosaic && tentativeMosaic is { Count: > 0 })
         {
-            var brush = MosaicBrush.ComputeTiles(tentativeMosaic, MosaicRadius, MosaicBlock);
-            foreach (var t in brush.Tiles)
-            {
-                var r = new Rectangle
-                {
-                    Width = t.Width * scale,
-                    Height = t.Height * scale,
-                    Fill = new SolidColorBrush(Color.FromArgb(0x99, 0x88, 0x88, 0x88)),
-                    IsHitTestVisible = false,
-                };
-                Canvas.SetLeft(r, imgRect.X + t.X * scale);
-                Canvas.SetTop(r, imgRect.Y + t.Y * scale);
-                InkLayer.Children.Add(r);
-            }
+            new MosaicAnnotation(tentativeMosaic, MosaicRadius, MosaicBlock, EnsureFrame())
+                .Render(InkLayer, imgRect.X, imgRect.Y, scale);
         }
 
         // 画笔滤镜预览（v0.4.1 Task 7）：沿轨迹画淡紫宽虚线，表示"这条带会被施加滤镜"。

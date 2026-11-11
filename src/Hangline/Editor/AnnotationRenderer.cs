@@ -225,46 +225,43 @@ public static class AnnotationRenderer
         }
     }
 
-    /// <summary>把一个块内的像素取平均色再填平（涂抹式马赛克逐块调用它）。</summary>
+    /// <summary>
+    /// 把一个块内的像素取平均色再填平（涂抹式马赛克逐块调用它）。
+    ///
+    /// v0.5.1：取色与裁剪都交给 <see cref="MosaicSampler.TrySampleTile"/>。
+    ///
+    /// 为什么必须共用：预览（<see cref="MosaicAnnotation.Render"/>）要在拖动时就画出
+    /// 一模一样的块色。两边各写一份平均色算法，哪怕公式相同，只要裁剪规则、取整方向
+    /// 或 alpha 处理有一处不同，松手那一瞬间块色/块边界就会跳一下——用户会以为工具在抖动。
+    /// 现在两边走同一个函数，差异只可能来自它们本来就该不同的地方（画布缩放）。
+    /// </summary>
     private static void PixelateRect(byte[] pixels, int imgW, int imgH, MosaicTile tile, int blockSize)
     {
-        var x0 = Math.Max(0, tile.X);
-        var y0 = Math.Max(0, tile.Y);
-        var x1 = Math.Min(imgW, tile.X + tile.Width);
-        var y1 = Math.Min(imgH, tile.Y + tile.Height);
-        if (x1 <= x0 || y1 <= y0) return;
+        // blockSize 参数保留是为了签名兼容（既有调用点按 4 个实参调）。
+        // 实际块划分由调用方用 MosaicTiles / MosaicBrush 算好，这里不再自己切。
+        _ = blockSize;
 
-        long sumB = 0, sumG = 0, sumR = 0, sumA = 0;
-        var count = 0;
-
-        for (var y = y0; y < y1; y++)
+        if (!MosaicSampler.TrySampleTile(pixels, imgW, imgH, tile, out var area, out var color))
         {
-            for (var x = x0; x < x1; x++)
-            {
-                var i = (y * imgW + x) * 4;
-                sumB += pixels[i];
-                sumG += pixels[i + 1];
-                sumR += pixels[i + 2];
-                sumA += pixels[i + 3];
-                count++;
-            }
+            // 块完全落在图外：烘焙时本来也一个像素都不该动，直接跳过。
+            return;
         }
 
-        if (count == 0) return;
-        var b = (byte)(sumB / count);
-        var g = (byte)(sumG / count);
-        var r = (byte)(sumR / count);
-        var a = (byte)(sumA / count);
+        var x0 = (int)area.X;
+        var y0 = (int)area.Y;
+        var x1 = (int)(area.X + area.Width);
+        var y1 = (int)(area.Y + area.Height);
 
         for (var y = y0; y < y1; y++)
         {
+            var row = y * imgW * 4;
             for (var x = x0; x < x1; x++)
             {
-                var i = (y * imgW + x) * 4;
-                pixels[i] = b;
-                pixels[i + 1] = g;
-                pixels[i + 2] = r;
-                pixels[i + 3] = a;
+                var i = row + x * 4;
+                pixels[i] = color.B;
+                pixels[i + 1] = color.G;
+                pixels[i + 2] = color.R;
+                pixels[i + 3] = color.A;
             }
         }
     }
