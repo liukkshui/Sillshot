@@ -137,11 +137,36 @@ public static class WindowSniffer
             var title = GetWindowTextString(root);
             LastClassName = className;
 
-            // 桌面与任务栏不是可框选的目标：框它们等于框整屏。
-            if (IsDesktopOrShell(className))
+            // 任务栏：不是可框选目标（一条窄带，框它没意义）
+            if (IsTaskbar(className))
             {
-                LastRejectReason = $"桌面/外壳窗口 ({className})";
+                LastRejectReason = $"任务栏 ({className})";
                 return null;
+            }
+
+            // 桌面（Progman / WorkerW / SysListView32）：**v0.5.4 起不再返回 null**。
+            //
+            // 用户需求：光标放在桌面空白处时，应该框**整个屏幕**（QQ 就是这样）。
+            // 之前这里直接拒绝，导致桌面上悬停时完全没有框。
+            //
+            // 现在返回主显示器的整屏矩形。注意用**物理像素**的屏幕尺寸
+            // （GetPhysicalScreenSize），与覆盖层的坐标系一致。
+            if (IsDesktop(className))
+            {
+                var (screenW, screenH) = GetPhysicalScreenSize();
+                if (screenW <= 0 || screenH <= 0)
+                {
+                    LastRejectReason = "桌面：取屏幕尺寸失败";
+                    return null;
+                }
+
+                LastRejectReason = null;
+                Log.Debug($"嗅探：光标在桌面（{className}），框整个屏幕 {screenW}x{screenH}");
+                return new SniffedRegion(
+                    0, 0, screenW, screenH,
+                    (int)pid,
+                    "desktop:" + className,
+                    "整个屏幕");
             }
 
             // v0.5.3 逐层下钻（对齐 QQ 的三档粒度）：
@@ -439,22 +464,28 @@ public static class WindowSniffer
     }
 
     /// <summary>
-    /// 是否是桌面 / 任务栏这类「外壳」窗口。
+    /// 是否是「桌面」窗口（Progman / WorkerW / SysListView32）。
     ///
-    /// 这些窗口覆盖整屏或整条边，采纳它们等于没框选。类名来自实测：
-    /// <c>Progman</c> / <c>WorkerW</c> 是桌面，<c>Shell_TrayWnd</c> 是任务栏。
-    /// QQ 的 <c>FindDomodalChildren</c> 也做类似的排除。
+    /// v0.5.4 起桌面**不再被拒绝**：光标在桌面空白处时框整个屏幕（对齐 QQ）。
+    /// 这个方法只用于识别，判定结果由调用方决定怎么用。
     /// </summary>
-    private static bool IsDesktopOrShell(string className) => className switch
+    private static bool IsDesktop(string className) => className switch
     {
         "Progman" => true,
         "WorkerW" => true,
-        "Shell_TrayWnd" => true,
-        "Shell_SecondaryTrayWnd" => true,
         "SysListView32" => true,
         _ => false,
     };
 
+    /// <summary>
+    /// 是否是任务栏（一条窄边，不是有意义的框选目标）。
+    /// </summary>
+    private static bool IsTaskbar(string className) => className switch
+    {
+        "Shell_TrayWnd" => true,
+        "Shell_SecondaryTrayWnd" => true,
+        _ => false,
+    };
     /// <summary>
     /// 取主显示器的**物理像素**尺寸。
     ///
