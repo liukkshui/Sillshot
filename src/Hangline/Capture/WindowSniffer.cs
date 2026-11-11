@@ -69,7 +69,6 @@ public static class WindowSniffer
     /// 结果用户把窗口最大化就再也嗅探不到了。真正的整屏窗口是 100%，
     /// 而且桌面/任务栏已经由类名单独排除，这个阈值只需兜住"真·整屏"。
     /// </summary>
-    private const double MaxScreenCoverage = 0.99;
 
     /// <summary>最近一次嗅探用到的窗口类名（诊断用）。</summary>
     public static string? LastClassName { get; private set; }
@@ -145,19 +144,34 @@ public static class WindowSniffer
                 return null;
             }
 
-            // v0.5.2 逐层下钻：QQ 的框选能贴到「窗口里的一块区域」而不是整个窗口，
-            // 靠的就是 FindDomodalChildren 这类子窗口枚举。我们这里做同样的事——
-            // 从根窗口往下，找**最深的、包含光标的、尺寸仍可用的**子窗口。
+            // v0.5.3 逐层下钻（对齐 QQ 的三档粒度）：
+            //   1. 光标在窗口**边缘带**内（标题栏 / 边框附近）→ 不钻，直接框整个窗口。
+            //      这就是 QQ 里「鼠标放到窗口最上面就能框整个软件」的手感。
+            //   2. 否则往下找最深的、包含光标的、尺寸可用的子窗口（框到局部，如资源管理器
+            //      的左侧树 / 右侧文件区）。
+            //   3. 钻不下去（Qt/自绘窗口没有任何子窗口，如微信）→ 保持顶层窗口。
             //
-            // 为什么要下钻：只给顶层窗口时，框住的是整个记事本/浏览器，
-            // 而用户往往想框"编辑器正文""某个面板"。QQ 的手感差别主要来自这一层。
-            var descended = DescendToDeepestChild(root, point, (uint)selfProcessId);
-            if (descended != IntPtr.Zero)
+            // 注意**不要**按「覆盖整屏」拒绝：QQ 在全屏/最大化的窗口上同样能框选。
+            // 桌面与任务栏已由 IsDesktopOrShell 单独排除，不需要再用面积兜底。
+            var edgeBand = GetEdgeBand(root);
+            var rootBounds = GetBoundsOr(root, default);
+            var preferWholeWindow = IsInEdgeBand(rootBounds, point, edgeBand);
+
+            if (!preferWholeWindow)
             {
-                root = descended;
-                className = GetClassNameString(root);
-                title = GetWindowTextString(root);
-                LastClassName = className;
+                var descended = DescendToDeepestChild(root, point, (uint)selfProcessId);
+                if (descended != IntPtr.Zero)
+                {
+                    root = descended;
+                    className = GetClassNameString(root);
+                    title = GetWindowTextString(root);
+                    LastClassName = className;
+                }
+            }
+            else
+            {
+                LastRejectReason = null;
+                Log.Debug($"嗅探：光标在窗口边缘带内（{edgeBand}px），框整个窗口 {className}");
             }
 
             if (!TryGetVisibleBounds(root, out var rect))
@@ -175,12 +189,6 @@ public static class WindowSniffer
                 return null;
             }
 
-            if (CoversScreen(w, h))
-            {
-                LastRejectReason = $"覆盖整屏 {w}x{h}";
-                return null;
-            }
-
             return new SniffedRegion(
                 rect.Left, rect.Top, w, h,
                 (int)pid,
@@ -194,6 +202,42 @@ public static class WindowSniffer
             Log.Debug($"嗅探窗口失败: {ex.GetType().Name}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// 窗口的「边缘带」宽度（物理像素）。
+    ///
+    /// 光标落在距窗口边界这么近的范围内时，判定用户想框**整个窗口**而不下钻。
+    /// 取 32px：足够覆盖标题栏高度（Win11 约 32px）与常见边框，
+    /// 又不会把窗口内容区上部误算进去。
+    /// </summary>
+    private const int EdgeBandPx = 32;
+
+    /// <summary>
+    /// 取该窗口的边缘带宽度。固定 <see cref="EdgeBandPx"/>，做成方法是为了
+    /// 将来要按 DPI 或窗口类型调整时只改一处。
+    /// </summary>
+    private static int GetEdgeBand(IntPtr hwnd) => EdgeBandPx;
+
+    /// <summary>
+    /// 点是否落在窗口的**边缘带**内（距四边都小于 <paramref name="band"/>）。
+    ///
+    /// 这是 QQ「鼠标放到窗口最上面就能框整个软件」的判定：
+    /// 光标贴着标题栏/边框时，用户要的是整个窗口，不是里面某个控件。
+    /// 不下钻就不会钻到 32px 高的标题栏子窗口上。
+    /// </summary>
+    private static bool IsInEdgeBand(RECT rect, POINT point, int band)
+    {
+        if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
+        if (band <= 0) return false;
+
+        // 上 / 下 / 左 / 右任一侧进入边缘带即算
+        if (point.Y - rect.Top < band) return true;
+        if (rect.Bottom - point.Y < band) return true;
+        if (point.X - rect.Left < band) return true;
+        if (rect.Right - point.X < band) return true;
+
+        return false;
     }
 
     /// <summary>
@@ -352,33 +396,6 @@ public static class WindowSniffer
         "SysListView32" => true,
         _ => false,
     };
-
-    /// <summary>
-    /// 该区域是否覆盖了整屏的大部分。
-    ///
-    /// ⚠ **必须用物理像素的屏幕尺寸**。<c>GetSystemMetrics(SM_CXSCREEN)</c> 返回的是
-    /// **逻辑像素**（受 DPI 缩放影响：125% 下 1920 的屏报 1536），而窗口矩形来自
-    /// DWM/GetWindowRect，是**物理像素**。两者直接相比会高估比例——实测在 125% 的
-    /// 机器上一个 1920x1080 的普通最大化窗口会被算成 96% 覆盖率而误判成"整屏"，
-    /// 结果是黄框永远不出现。
-    ///
-    /// 正确做法：优先 <c>GetSystemMetricsForDpi(SM_CXSCREEN, dpi)</c> 拿物理值；
-    /// 拿不到再退回 <c>EnumDisplayMonitors</c> 的 rcMonitor（本身就是物理像素）。
-    /// </summary>
-    private static bool CoversScreen(int w, int h)
-    {
-        try
-        {
-            var (screenW, screenH) = GetPhysicalScreenSize();
-            if (screenW <= 0 || screenH <= 0) return false;
-
-            return (double)w * h / ((double)screenW * screenH) > MaxScreenCoverage;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     /// <summary>
     /// 取主显示器的**物理像素**尺寸。
