@@ -540,11 +540,35 @@ public sealed class MosaicAnnotation : Annotation
     private readonly double _radius;
     private readonly int _blockSize;
 
+    /// <summary>
+    /// 源图像素（BGRA），用于预览时显示真实马赛克（v0.5.1）。
+    ///
+    /// v0.5.0 及以前预览画的是半透明灰块纯占位，用户实测反馈「马赛克就是一个灰色的块」。
+    /// 现在把源图带进来，预览直接用 MosaicSampler 取每块平均色，
+    /// 与烘焙走同一套算法，所见即所得。
+    ///
+    /// 为 null 时（旧调用点、或拿不到源图）退回灰块占位，不会崩。
+    /// </summary>
+    private readonly byte[]? _sourcePixels;
+    private readonly int _sourceWidth;
+    private readonly int _sourceHeight;
+
     public MosaicAnnotation(IReadOnlyList<Vec2> path, double radius, int blockSize = 9)
+        : this(path, radius, blockSize, null, 0, 0)
+    {
+    }
+
+    /// <summary>v0.5.1 完整构造：带源图像素，预览即可看到真实像素化。</summary>
+    public MosaicAnnotation(
+        IReadOnlyList<Vec2> path, double radius, int blockSize,
+        byte[]? sourcePixels, int sourceWidth, int sourceHeight)
     {
         _path = path;
         _radius = Math.Max(2, radius);
         _blockSize = Math.Max(2, blockSize);
+        _sourcePixels = sourcePixels;
+        _sourceWidth = sourceWidth;
+        _sourceHeight = sourceHeight;
     }
 
     public override Rect Bounds
@@ -556,23 +580,57 @@ public sealed class MosaicAnnotation : Annotation
         }
     }
 
-    /// <summary>预览：把覆盖到的块盖成半透明灰，让用户看到涂到哪了。</summary>
+    /// <summary>
+    /// 预览：直接画真实像素化结果（v0.5.1）。
+    ///
+    /// 每个块用源图对应区域的平均色填充，与烘焙阶段的
+    /// AnnotationRenderer.PixelateRect 走同一个 MosaicSampler，
+    /// 所以拖动时看到的就是松手后的样子。
+    ///
+    /// 源图像素不可用时退回半透明灰块（仅作"这里会被打码"的提示）。
+    /// </summary>
     public override void Render(Canvas layer, double ox, double oy, double s)
     {
         var brush = MosaicBrush.ComputeTiles(_path, _radius, _blockSize);
+
         foreach (var t in brush.Tiles)
         {
+            var fill = ResolveTileBrush(t);
+
             var r = new Rectangle
             {
                 Width = t.Width * s,
                 Height = t.Height * s,
-                Fill = new SolidColorBrush(Color.FromArgb(0x99, 0x88, 0x88, 0x88)),
+                Fill = fill,
                 IsHitTestVisible = false,
             };
             Canvas.SetLeft(r, ox + t.X * s);
             Canvas.SetTop(r, oy + t.Y * s);
             layer.Children.Add(r);
         }
+    }
+
+    /// <summary>
+    /// 给一个块算填充色。有源图像素就取真实平均色，否则退回灰块占位。
+    /// </summary>
+    private Brush ResolveTileBrush(MosaicTile tile)
+    {
+        if (_sourcePixels is not null && _sourceWidth > 0 && _sourceHeight > 0)
+        {
+            var color = MosaicSampler.AverageColor(
+                _sourcePixels, _sourceWidth, _sourceHeight,
+                tile.X, tile.Y, tile.Width, tile.Height);
+
+            if (color is { } c)
+            {
+                // 预览用不透明实色：与烘焙结果一致。
+                // 带透明度会让底下的原图透上来，"像素化"看着像蒙了一层纱。
+                return new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
+            }
+        }
+
+        // 没有源图：灰块占位（保留旧行为，只为不崩）
+        return new SolidColorBrush(Color.FromArgb(0x99, 0x88, 0x88, 0x88));
     }
 
     /// <summary>像素化在烘焙阶段由 AnnotationRenderer 统一处理（它需要原图）。</summary>

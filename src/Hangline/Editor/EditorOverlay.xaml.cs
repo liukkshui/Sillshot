@@ -82,6 +82,21 @@ public partial class EditorOverlay : Window
     private readonly BitmapSource _source;
     private readonly UndoStack<Annotation> _annotations = new();
 
+    /// <summary>
+    /// 源图的 BGRA 像素缓存（v0.5.1），供**马赛克预览**取平均色用。
+    ///
+    /// 为什么缓存：马赛克预览每画一个块都要读源图像素，而 <c>BitmapSource.CopyPixels</c>
+    /// 是在首次访问时惰性拷一次的成本。一次涂抹会产生上千个块，
+    /// 逐块 CopyPixels 会卡死，所以进来时转一次存起来。
+    ///
+    /// 惰性初始化：只有真的用了马赛克工具才转，不做无谓开销。
+    /// </summary>
+    private byte[]? _sourcePixels;
+
+    /// <summary>源图的像素宽高（与 <see cref="_sourcePixels"/> 配套）。</summary>
+    private int _sourcePixelWidth;
+    private int _sourcePixelHeight;
+
     private EditorTool _tool = EditorTool.None;
     private BitmapSource? _result;
 
@@ -1689,7 +1704,12 @@ public partial class EditorOverlay : Window
             case EditorTool.Mosaic:
                 if (_mosaicPoints is { Count: > 0 })
                 {
-                    _annotations.Push(new MosaicAnnotation(_mosaicPoints.ToList(), MosaicRadius, MosaicBlock));
+                    // v0.5.1：把源图像素一起传进去，预览才能画真实马赛克
+                    // （以前只传轨迹，预览只能画灰块占位）。
+                    EnsureSourcePixels();
+                    _annotations.Push(new MosaicAnnotation(
+                        _mosaicPoints.ToList(), MosaicRadius, MosaicBlock,
+                        _sourcePixels, _sourcePixelWidth, _sourcePixelHeight));
                     UpdateUndoButtons();
                 }
                 _mosaicPoints = null;
@@ -1944,6 +1964,43 @@ public partial class EditorOverlay : Window
             _source.PixelHeight));
         UpdateUndoButtons();
         RedrawInk(null, null);
+    }
+
+    /// <summary>
+    /// 惰性把源图转成 BGRA 字节数组（v0.5.1），供马赛克预览采样。
+    ///
+    /// 只在首次用马赛克时转一次。转失败（内存不足、格式异常）就保持 null，
+    /// 马赛克预览会退回灰块占位——不能因为"预览优化"把工具弄挂。
+    /// </summary>
+    private void EnsureSourcePixels()
+    {
+        if (_sourcePixels is not null) return;
+
+        try
+        {
+            var w = _source.PixelWidth;
+            var h = _source.PixelHeight;
+            if (w <= 0 || h <= 0) return;
+
+            // 统一转 Bgra32：源图可能是 Pbgra32 / Bgr24 / 各种格式，
+            // MosaicSampler 只认 BGRA 四通道。
+            var converted = _source.Format == PixelFormats.Bgra32
+                ? _source
+                : new FormatConvertedBitmap(_source, PixelFormats.Bgra32, null, 0);
+
+            var stride = w * 4;
+            var buffer = new byte[stride * h];
+            converted.CopyPixels(buffer, stride, 0);
+
+            _sourcePixelWidth = w;
+            _sourcePixelHeight = h;
+            _sourcePixels = buffer;
+        }
+        catch (Exception ex)
+        {
+            Hangline.Diagnostics.Log.Debug($"源图像素缓存失败（马赛克预览退回灰块）：{ex.GetType().Name}");
+            _sourcePixels = null;
+        }
     }
 
     private void PushIfMeaningful(Annotation a)

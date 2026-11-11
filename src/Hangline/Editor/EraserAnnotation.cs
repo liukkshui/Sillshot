@@ -28,7 +28,22 @@ public abstract class EraserAnnotation : Annotation
     /// 预览（<see cref="EditorOverlay"/> 拖动中）与已提交的擦除框共用同一个值，
     /// 两边看起来才一致——用户不会觉得"松手后颜色变了"。
     /// </summary>
-    internal static readonly Color HintColor = Color.FromArgb(0xAA, 0x8C, 0xC8, 0xFF);
+    /// <summary>
+    /// 擦除区的提示色（v0.5.1 调整）。
+    ///
+    /// v0.5.0 用的是半透明浅蓝 <c>#AA8CC8FF</c>，用户实测反馈「像在涂蓝色的荧光笔」——
+    /// 蓝色在深色截图上非常抢眼，看着像新增的标注而不是擦除。
+    ///
+    /// 改成**近白的极淡灰** <c>#38FFFFFF</c>（22% 白）：视觉上是"这块被掏空了"，
+    /// 而不是"这块被涂了颜色"。真正的擦除效果（露出原图）在烘焙阶段由
+    /// <see cref="EraseMask"/> 实现，这里只是给一个不抢眼的边界提示。
+    /// </summary>
+    internal static readonly Color HintColor = Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF);
+
+    /// <summary>
+    /// 擦除区的提示描边色：比填充稍亮一点，保证白底截图上也看得到边界。
+    /// </summary>
+    internal static readonly Color HintBorderColor = Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF);
 
     /// <summary>本标注对应的擦除区域，供 <see cref="AnnotationRenderer.Bake"/> 收集。</summary>
     public abstract EraseRegion ToRegion();
@@ -53,7 +68,13 @@ public abstract class EraserAnnotation : Annotation
         // 空实现：见 EraseMask.Filter / AnnotationRenderer.Bake。
     }
 
-    /// <summary>画虚线框（<paramref name="rect"/> 已是画布坐标）。</summary>
+    /// <summary>
+    /// 画擦除区提示（<paramref name="rect"/> 已是画布坐标）。
+    ///
+    /// v0.5.1 起：**淡白填充 + 更淡的虚线边**，不再是蓝色描边。
+    /// 蓝色在深色截图上像"新涂的颜色"，误导用户；近白淡填充读作"这块被掏空了"，
+    /// 与「擦除 = 露出原图」的语义一致。
+    /// </summary>
     protected static void DrawHintRect(Canvas layer, Rect rect)
     {
         // 退化框（0 宽 / NaN）画出来会是 NaN 矩形，WPF 会抛。
@@ -63,8 +84,9 @@ public abstract class EraserAnnotation : Annotation
         {
             Width = rect.Width,
             Height = rect.Height,
-            Stroke = new SolidColorBrush(HintColor),
-            StrokeThickness = 1.5,
+            Fill = new SolidColorBrush(HintColor),
+            Stroke = new SolidColorBrush(HintBorderColor),
+            StrokeThickness = 1.0,
             StrokeDashArray = DashPattern(),
             IsHitTestVisible = false,
         };
@@ -167,16 +189,35 @@ public sealed class PenEraserAnnotation : EraserAnnotation
         if (!(s > 0)) return;
         if (_path.Count < 2) return;   // 单点没有轨迹可画，烘焙时自然也不覆盖任何标注
 
-        var poly = new Polyline
+        // v0.5.1：改成「淡白窄线 + 半透明宽底」两层。
+        //
+        // 原实现是一条与笔刷等宽的虚线（线宽 = 2*radius），在深色截图上像一条白色粗带，
+        // 用户看着像"涂了颜色"。现在：
+        //   1) 先铺一层与笔刷等宽的极淡白底（表示"这条带里会被擦掉"）
+        //   2) 再叠一条 1.5px 的细虚线（表示轨迹中心）
+        // 视觉上更接近"橡皮扫过留下的痕迹"，与矩形擦除的提示风格一致。
+        var band = new Polyline
         {
             Stroke = new SolidColorBrush(HintColor),
-            StrokeThickness = Math.Max(1.5, 2 * _radius * s),
+            StrokeThickness = Math.Max(2, 2 * _radius * s),
+            StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            IsHitTestVisible = false,
+        };
+        foreach (var p in _path) band.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
+        layer.Children.Add(band);
+
+        var center = new Polyline
+        {
+            Stroke = new SolidColorBrush(HintBorderColor),
+            StrokeThickness = 1.5,
             StrokeDashArray = DashPattern(),
             StrokeLineJoin = PenLineJoin.Round,
             IsHitTestVisible = false,
         };
-        foreach (var p in _path) poly.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
-        layer.Children.Add(poly);
+        foreach (var p in _path) center.Points.Add(new Point(ox + p.X * s, oy + p.Y * s));
+        layer.Children.Add(center);
     }
 
     /// <summary>
