@@ -192,8 +192,15 @@
 
                     <!-- 组 1：基础标注 -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
-                        <Button x:Name="ToolRect" ToolTip="矩形" Style="{StaticResource ToolButton}"
-                                Click="OnToolRect">
+                        <!-- 形状（v0.5.1 合并）：原来「矩形」与「矩形形状」是两个按钮，
+                             实际画出来是同一种东西（一个用旧 RectAnnotation、一个用新
+                             ShapeAnnotation），属于 v0.4.1 移植时的历史残留。
+                             现在合并成一个按钮 + 二级菜单：矩形 / 椭圆 / 菱形 / 思考气泡。 -->
+                        <Button x:Name="ToolShapeMenu" ToolTip="形状（点击选择：矩形 / 椭圆 / 菱形 / 思考气泡）"
+                                Style="{StaticResource ToolButton}" Click="OnOpenShapeMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="ShapeMenu" />
+                            </Button.ContextMenu>
                             <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoRect}" />
                         </Button>
                         <Button x:Name="ToolArrow" ToolTip="箭头" Style="{StaticResource ToolButton}"
@@ -275,23 +282,11 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- 组 2：v0.4.1 形状族（Task 4）：平铺独立按钮，不引入下拉（Ruling R3） -->
+                    <!-- 组 2：气泡（v0.5.1）：
+                         形状类（矩形/椭圆/菱形）已并入上面的「形状」二级菜单，
+                         这里只留气泡——它和形状不同类（球体 + 尾巴），单独一档更好找。
+                         思考气泡与对话气泡仍在同一个菜单里选。 -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,4,0">
-                        <Button x:Name="ToolShape" ToolTip="矩形形状" Style="{StaticResource ToolButton}"
-                                Click="OnToolShape">
-                            <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoShape}" />
-                        </Button>
-                        <Button x:Name="ToolEllipse" ToolTip="椭圆" Style="{StaticResource ToolButton}"
-                                Click="OnToolEllipse">
-                            <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoEllipse}" />
-                        </Button>
-                        <Button x:Name="ToolDiamond" ToolTip="菱形" Style="{StaticResource ToolButton}"
-                                Click="OnToolDiamond">
-                            <Path Style="{StaticResource IconPath}" Data="{StaticResource IcoDiamond}" />
-                        </Button>
-                        <!-- 气泡样式收进二级菜单（v0.5.0）：思考气泡与对话气泡本质是同一个
-                             "球体 + 尾巴"的两种画法，占两个工具位太浪费。合并成一个按钮，
-                             点开选具体样式，选中的那个会被启用为该按钮的工具。 -->
                         <Button x:Name="ToolBubbleMenu" ToolTip="气泡（点击选择：思考气泡 / 对话气泡）"
                                 Style="{StaticResource ToolButton}" Click="OnOpenBubbleMenu">
                             <Button.ContextMenu>

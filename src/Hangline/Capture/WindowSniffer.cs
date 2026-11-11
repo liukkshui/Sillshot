@@ -161,13 +161,23 @@ public static class WindowSniffer
         _ => false,
     };
 
-    /// <summary>该区域是否覆盖了整屏的大部分。</summary>
+    /// <summary>
+    /// 该区域是否覆盖了整屏的大部分。
+    ///
+    /// ⚠ **必须用物理像素的屏幕尺寸**。<c>GetSystemMetrics(SM_CXSCREEN)</c> 返回的是
+    /// **逻辑像素**（受 DPI 缩放影响：125% 下 1920 的屏报 1536），而窗口矩形来自
+    /// DWM/GetWindowRect，是**物理像素**。两者直接相比会高估比例——实测在 125% 的
+    /// 机器上一个 1920x1080 的普通最大化窗口会被算成 96% 覆盖率而误判成"整屏"，
+    /// 结果是黄框永远不出现。
+    ///
+    /// 正确做法：优先 <c>GetSystemMetricsForDpi(SM_CXSCREEN, dpi)</c> 拿物理值；
+    /// 拿不到再退回 <c>EnumDisplayMonitors</c> 的 rcMonitor（本身就是物理像素）。
+    /// </summary>
     private static bool CoversScreen(int w, int h)
     {
         try
         {
-            var screenW = GetSystemMetrics(SM_CXSCREEN);
-            var screenH = GetSystemMetrics(SM_CYSCREEN);
+            var (screenW, screenH) = GetPhysicalScreenSize();
             if (screenW <= 0 || screenH <= 0) return false;
 
             return (double)w * h / ((double)screenW * screenH) > MaxScreenCoverage;
@@ -176,6 +186,40 @@ public static class WindowSniffer
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 取主显示器的**物理像素**尺寸。
+    ///
+    /// 这条路必须是物理像素：<c>SM_CXSCREEN</c> 在 DPI 感知进程里会随缩放变化，
+    /// 而窗口矩形恒为物理像素，混用会让覆盖率算错。
+    /// </summary>
+    private static (int Width, int Height) GetPhysicalScreenSize()
+    {
+        // 首选：GetSystemMetricsForDpi 传当前窗口站的 DPI，返回真实物理像素。
+        try
+        {
+            var hdc = GetDC(IntPtr.Zero);
+            if (hdc != IntPtr.Zero)
+            {
+                var dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+                ReleaseDC(IntPtr.Zero, hdc);
+
+                if (dpi > 0)
+                {
+                    var w = GetSystemMetricsForDpi(SM_CXSCREEN, (uint)dpi);
+                    var h = GetSystemMetricsForDpi(SM_CYSCREEN, (uint)dpi);
+                    if (w > 0 && h > 0) return (w, h);
+                }
+            }
+        }
+        catch
+        {
+            // 老系统没有 GetSystemMetricsForDpi，落到下面的退路
+        }
+
+        // 退路：SM_CXSCREEN。在非 DPI 感知或 100% 缩放下它就是物理像素。
+        return (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     }
 
     /// <summary>
@@ -221,6 +265,9 @@ public static class WindowSniffer
     private const int SM_CXSCREEN = 0;
     private const int SM_CYSCREEN = 1;
 
+    /// <summary>GetDeviceCaps 的 LOGPIXELSX：取某设备上下文的每英寸像素数。</summary>
+    private const int LOGPIXELSX = 88;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
     {
@@ -257,6 +304,19 @@ public static class WindowSniffer
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
+
+    /// <summary>按指定 DPI 取系统度量（返回物理像素）。Win10 1607+。</summary>
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr hdc, int index);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(

@@ -343,6 +343,12 @@ public partial class CaptureOverlay : Window
 
         if (hit is null)
         {
+            // v0.5.1 诊断：嗅探没命中时把原因记下来（节流后频率很低，不会刷日志）。
+            // 没有这行就只能靠猜——"黄框不出现"可能是没找到窗口、也可能是被过滤了。
+            if (WindowSniffer.LastRejectReason is { } reason)
+            {
+                Log.Debug($"嗅探未命中 @{screenX},{screenY}: {reason}");
+            }
             SetSniffed(null);
             return;
         }

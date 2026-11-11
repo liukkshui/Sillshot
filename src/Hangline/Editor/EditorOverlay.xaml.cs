@@ -417,25 +417,27 @@ public partial class EditorOverlay : Window
     {
         _tool = tool;
         SetToolButton(ToolSelect, tool == EditorTool.Select);
-        SetToolButton(ToolRect, tool == EditorTool.Rect);
+        // v0.5.1：矩形/椭圆/菱形/思考气泡合并到「形状」二级菜单下的一个按钮。
+        // Rect（旧实现）与 Shape（新实现）在行为上等价，都归到同一个按钮高亮。
+        SetToolButton(ToolShapeMenu,
+            tool is EditorTool.Rect or EditorTool.Shape or EditorTool.Ellipse
+                or EditorTool.Diamond or EditorTool.Bubble);
         SetToolButton(ToolArrow, tool == EditorTool.Arrow);
         SetToolButton(ToolPen, tool == EditorTool.Pen);
         SetToolButton(ToolMosaic, tool == EditorTool.Mosaic);
         SetToolButton(ToolText, tool == EditorTool.Text);
         SetToolButton(ToolSerial, tool == EditorTool.SerialNumber);
-        SetToolButton(ToolShape, tool == EditorTool.Shape);
-        SetToolButton(ToolEllipse, tool == EditorTool.Ellipse);
-        SetToolButton(ToolDiamond, tool == EditorTool.Diamond);
         // v0.5.0：气泡的两个样式合并到一个按钮下。任一样式被选中时，
         // 那个合并按钮都要高亮，否则用户看不到"当前在用气泡工具"。
-        SetToolButton(ToolBubbleMenu, tool is EditorTool.Bubble or EditorTool.ChatBubble);
+        // v0.5.1：思考气泡归到形状菜单（它是 ShapeAnnotation 的一种），
+        // 对话气泡留在气泡按钮；两个按钮各自高亮自己的成员。
+        SetToolButton(ToolBubbleMenu, tool == EditorTool.ChatBubble);
         SetToolButton(ToolHighlight, tool == EditorTool.Highlight);
         SetToolButton(ToolSpotlight, tool == EditorTool.Spotlight);
         SetToolButton(ToolRectEraser, tool == EditorTool.RectEraser);
         SetToolButton(ToolPenEraser, tool == EditorTool.PenEraser);
         SetToolButton(ToolRectFilter, tool == EditorTool.RectFilter);
         SetToolButton(ToolPenFilter, tool == EditorTool.PenFilter);
-        SetToolButton(ToolChatBubble, tool == EditorTool.ChatBubble);
         SetToolButton(ToolBracket, tool == EditorTool.Bracket);
         SetToolButton(ToolDistance, tool == EditorTool.Distance);
         SetToolButton(ToolAngle, tool == EditorTool.Angle);
@@ -785,15 +787,54 @@ public partial class EditorOverlay : Window
     // ---- v0.5.0 阶段四：选择工具 ----
     private void OnToolSelect(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Select);
 
-    private void OnToolRect(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Rect);
     private void OnToolArrow(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Arrow);
     private void OnToolPen(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Pen);
     private void OnToolMosaic(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Mosaic);
     private void OnToolText(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Text);
     private void OnToolSerial(object sender, RoutedEventArgs e) => SelectTool(EditorTool.SerialNumber);
-    private void OnToolShape(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Shape);
-    private void OnToolEllipse(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Ellipse);
-    private void OnToolDiamond(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Diamond);
+
+    // ---------------- v0.5.1 形状二级菜单 ----------------
+    //
+    // 原来「矩形」（ToolRect，走 RectAnnotation）与「矩形形状」（ToolShape，走
+    // ShapeAnnotation）是两个按钮，画出来是同一种东西——这是 v0.4.1 移植时
+    // 新旧两套实现并存留下的重复。连同椭圆 / 菱形 / 思考气泡一起收进一个菜单。
+    //
+    // 交互：点按钮弹出菜单，选中的形状直接成为当前工具。
+
+    /// <summary>点形状按钮：重建菜单并弹出。</summary>
+    private void OnOpenShapeMenu(object sender, RoutedEventArgs e)
+    {
+        BuildShapeMenu();
+        OpenMenuOf(ToolShapeMenu);
+    }
+
+    /// <summary>重建形状菜单，当前工具在那项打勾。</summary>
+    private void BuildShapeMenu()
+    {
+        var menu = ShapeMenu;
+        menu.Items.Clear();
+
+        // 矩形用 EditorTool.Shape（ShapeAnnotation）而不是老的 Rect：
+        // 老实现只为历史兼容保留，新画的统一走 ShapeAnnotation，样式能力更全。
+        AddShapeItem(menu, "矩形", EditorTool.Shape);
+        AddShapeItem(menu, "椭圆", EditorTool.Ellipse);
+        AddShapeItem(menu, "菱形", EditorTool.Diamond);
+        AddShapeItem(menu, "思考气泡", EditorTool.Bubble);
+    }
+
+    private void AddShapeItem(ContextMenu menu, string name, EditorTool tool)
+    {
+        var item = new MenuItem
+        {
+            Header = name,
+            IsCheckable = true,
+            // Rect 与 Shape 视为同一项（都画矩形）
+            IsChecked = _tool == tool || (tool == EditorTool.Shape && _tool == EditorTool.Rect),
+        };
+        var captured = tool;
+        item.Click += (_, _) => SelectTool(captured);
+        menu.Items.Add(item);
+    }
 
     // ---------------- v0.5.0 气泡样式二级菜单 ----------------
     //
