@@ -52,8 +52,15 @@ public static class WindowSniffer
     /// <summary>可采纳区域的最小边长（物理像素）。</summary>
     private const int MinSizePx = 24;
 
-    /// <summary>命中面积超过整屏这个比例就当没命中（桌面/满屏窗口没有框选价值）。</summary>
-    private const double MaxScreenCoverage = 0.8;
+    /// <summary>
+    /// 命中面积超过整屏这个比例就当没命中。
+    ///
+    /// **v0.5.1 从 0.8 放宽到 0.99**：原来 80% 的阈值把「最大化的正常窗口」
+    /// （1920x1080 屏幕上一个最大化的记事本 = 1920x1020 ≈ 94%）全判成"整屏"，
+    /// 结果用户把窗口最大化就再也嗅探不到了。真正的整屏窗口是 100%，
+    /// 而且桌面/任务栏已经由类名单独排除，这个阈值只需兜住"真·整屏"。
+    /// </summary>
+    private const double MaxScreenCoverage = 0.99;
 
     /// <summary>最近一次嗅探用到的窗口类名（诊断用）。</summary>
     public static string? LastClassName { get; private set; }
@@ -91,10 +98,31 @@ public static class WindowSniffer
             if (root == IntPtr.Zero) root = hwnd;
 
             GetWindowThreadProcessId(root, out var pid);
+
+            // ⚠ 关键：截图遮罩层自己是全屏窗口，WindowFromPoint 必然先命中它。
+            // v0.5.0 及以前这里直接 return null，结果是「自动嗅探永远不工作」——
+            // 日志里全是「命中自身进程」。正确做法是**穿透自己的窗口**，
+            // 继续往下找真正在下面的那个窗口（用户想要的是遮罩下面的那个）。
+            //
+            // 穿透方式：从命中点开始，按 Z 序逐个往下试（GetWindow(GW_HWNDNEXT)），
+            // 跳过我方进程的所有窗口，取第一个不是自己的。
             if (pid == (uint)selfProcessId)
             {
-                LastRejectReason = "命中自身进程";
-                return null;
+                var beneath = FindWindowBeneath(point, (uint)selfProcessId);
+                if (beneath == IntPtr.Zero)
+                {
+                    LastRejectReason = "命中自身进程（遮罩层），下方没有其它窗口";
+                    return null;
+                }
+
+                root = beneath;
+                GetWindowThreadProcessId(root, out pid);
+
+                if (pid == (uint)selfProcessId)
+                {
+                    LastRejectReason = "穿透后仍是自身进程";
+                    return null;
+                }
             }
 
             var className = GetClassNameString(root);
@@ -145,6 +173,55 @@ public static class WindowSniffer
     }
 
     /// <summary>
+    /// 从 (<paramref name="point"/>) 命中处开始，按 Z 序**向下**找第一个不属于
+    /// <paramref name="selfProcessId"/> 的顶层窗口。
+    ///
+    /// 用途：截图遮罩层自己覆盖整屏，<c>WindowFromPoint</c> 永远先命中它。
+    /// 不穿透的话自动嗅探就是死功能（v0.5.0 实测：日志里全是「命中自身进程」）。
+    ///
+    /// 实现：<c>GetTopWindow</c> 拿到 Z 序最顶，再 <c>GetWindow(GW_HWNDNEXT)</c> 逐个往下；
+    /// 对每个候选先判可见、再用 <c>GetWindowRect</c> 做点在矩形内的粗筛，
+    /// 最后用 <c>GetWindowThreadProcessId</c> 排除我方进程。
+    ///
+    /// 为什么不用 <c>ChildWindowFromPointEx(CWP_SKIPINVISIBLE)</c>：那个只在**指定父窗口的
+    /// 直接子窗口**里找，跨窗口无法穿透；而遮罩层是桌面的顶层子窗口，必须走 Z 序枚举。
+    /// </summary>
+    /// <returns>找到的窗口句柄；没有则 <see cref="IntPtr.Zero"/>。</returns>
+    private static IntPtr FindWindowBeneath(POINT point, uint selfProcessId)
+    {
+        var hwnd = GetTopWindow(IntPtr.Zero);
+
+        // 防御性上限：Z 序里可能有几百个窗口，但不会上万。超了就放弃，别死循环。
+        for (var guard = 0; hwnd != IntPtr.Zero && guard < 4096; guard++)
+        {
+            hwnd = GetWindow(hwnd, GW_HWNDNEXT);
+            if (hwnd == IntPtr.Zero) break;
+
+            if (!IsWindowVisible(hwnd)) continue;
+
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == selfProcessId) continue;
+
+            // 点在窗口矩形内才算（Z 序里的窗口大小不一，必须做这个筛选）
+            if (!TryGetVisibleBounds(hwnd, out var rect)) continue;
+
+            if (point.X < rect.Left || point.X >= rect.Right) continue;
+            if (point.Y < rect.Top || point.Y >= rect.Bottom) continue;
+
+            // 上溯到根：命中的可能是子窗口，我们要它的顶层
+            var root = GetAncestor(hwnd, GA_ROOT);
+            if (root == IntPtr.Zero) root = hwnd;
+
+            GetWindowThreadProcessId(root, out var rootPid);
+            if (rootPid == selfProcessId) continue;
+
+            return root;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
     /// 是否是桌面 / 任务栏这类「外壳」窗口。
     ///
     /// 这些窗口覆盖整屏或整条边，采纳它们等于没框选。类名来自实测：
@@ -191,34 +268,58 @@ public static class WindowSniffer
     /// <summary>
     /// 取主显示器的**物理像素**尺寸。
     ///
-    /// 这条路必须是物理像素：<c>SM_CXSCREEN</c> 在 DPI 感知进程里会随缩放变化，
-    /// 而窗口矩形恒为物理像素，混用会让覆盖率算错。
+    /// ⚠ 这里踩过两个坑，都记录一下，别再走回去：
+    ///
+    /// **坑 1：<c>GetSystemMetrics(SM_CXSCREEN)</c>** —— 返回逻辑像素。
+    /// 125% 缩放下 1920 的屏报 1536。而窗口矩形（DWM / GetWindowRect）恒为物理像素，
+    /// 两者相比会把覆盖率算高，正常窗口被误判成"整屏"。
+    ///
+    /// **坑 2：<c>GetSystemMetricsForDpi(SM_CXSCREEN, dpi)</c>** —— 看着对，实际不行。
+    /// 如果 dpi 传的是 <c>GetDeviceCaps(LOGPIXELSX)</c> 在**未完全 DPI 感知**的上下文里
+    /// 拿到的 96，返回的仍是逻辑尺寸（实测 1536x864），覆盖率算出 147%、照样拦。
+    ///
+    /// **正解：<c>GetDeviceCaps(DESKTOPHORZRES/DESKTOPVERTRES)</c>** —— 这是物理分辨率，
+    /// 与窗口矩形同一坐标系，不受 DPI 感知级别影响。实测在 125% 的机器上返回 1920x1080。
+    /// 拿不到再退回 <c>EnumDisplaySettings</c> 的 dmPelsWidth/dmPelsHeight（也是物理值）。
     /// </summary>
     private static (int Width, int Height) GetPhysicalScreenSize()
     {
-        // 首选：GetSystemMetricsForDpi 传当前窗口站的 DPI，返回真实物理像素。
+        IntPtr hdc = IntPtr.Zero;
         try
         {
-            var hdc = GetDC(IntPtr.Zero);
+            hdc = GetDC(IntPtr.Zero);
             if (hdc != IntPtr.Zero)
             {
-                var dpi = GetDeviceCaps(hdc, LOGPIXELSX);
-                ReleaseDC(IntPtr.Zero, hdc);
-
-                if (dpi > 0)
-                {
-                    var w = GetSystemMetricsForDpi(SM_CXSCREEN, (uint)dpi);
-                    var h = GetSystemMetricsForDpi(SM_CYSCREEN, (uint)dpi);
-                    if (w > 0 && h > 0) return (w, h);
-                }
+                var w = GetDeviceCaps(hdc, DESKTOPHORZRES);
+                var h = GetDeviceCaps(hdc, DESKTOPVERTRES);
+                if (w > 0 && h > 0) return (w, h);
             }
         }
         catch
         {
-            // 老系统没有 GetSystemMetricsForDpi，落到下面的退路
+            // 落到下面的退路
+        }
+        finally
+        {
+            if (hdc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdc);
         }
 
-        // 退路：SM_CXSCREEN。在非 DPI 感知或 100% 缩放下它就是物理像素。
+        // 退路：EnumDisplaySettings 的 dmPelsWidth/Height（同样是物理像素）
+        try
+        {
+            var mode = new DEVMODE();
+            mode.dmSize = (short)Marshal.SizeOf<DEVMODE>();
+            if (EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref mode))
+            {
+                if (mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0)
+                    return (mode.dmPelsWidth, mode.dmPelsHeight);
+            }
+        }
+        catch
+        {
+            // 最后退回逻辑值：至少不会崩
+        }
+
         return (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     }
 
@@ -265,8 +366,61 @@ public static class WindowSniffer
     private const int SM_CXSCREEN = 0;
     private const int SM_CYSCREEN = 1;
 
-    /// <summary>GetDeviceCaps 的 LOGPIXELSX：取某设备上下文的每英寸像素数。</summary>
+    /// <summary>GetWindow 的 GW_HWNDNEXT：Z 序里的下一个（更靠下）窗口。</summary>
+    private const uint GW_HWNDNEXT = 2;
+
+    /// <summary>GetDeviceCaps 的 LOGPIXELSX：每英寸像素数（DPI）。</summary>
     private const int LOGPIXELSX = 88;
+
+    /// <summary>GetDeviceCaps 的 DESKTOPHORZRES：桌面物理宽度。</summary>
+    private const int DESKTOPHORZRES = 118;
+
+    /// <summary>GetDeviceCaps 的 DESKTOPVERTRES：桌面物理高度。</summary>
+    private const int DESKTOPVERTRES = 117;
+
+    /// <summary>EnumDisplaySettings 的当前设置。</summary>
+    private const int ENUM_CURRENT_SETTINGS = -1;
+
+    /// <summary>DEVMODE 里我们只关心分辨率；其余字段用定长填充保证布局正确。</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public short dmSpecVersion;
+        public short dmDriverVersion;
+        public short dmSize;
+        public short dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public int dmDisplayOrientation;
+        public int dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel;
+        public int dmPelsWidth;
+        public int dmPelsHeight;
+        public int dmDisplayFlags;
+        public int dmDisplayFrequency;
+        public int dmICMMethod;
+        public int dmICMIntent;
+        public int dmMediaType;
+        public int dmDitherType;
+        public int dmReserved1;
+        public int dmReserved2;
+        public int dmPanningWidth;
+        public int dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string? deviceName, int modeNum, ref DEVMODE devMode);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
@@ -289,6 +443,15 @@ public static class WindowSniffer
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetTopWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);

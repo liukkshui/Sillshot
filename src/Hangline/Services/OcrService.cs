@@ -50,8 +50,13 @@ public static class OcrService
 
         try
         {
+            // v0.5.1 预处理：放大 + 对比度拉伸。
+            // Windows 内置 OCR 对小字号、低对比度的截图识别率很差，
+            // 先放大（短边 < 1000px 时最多 2 倍）再拉伸对比度，明显改善。
+            var prepared = Prepare(source);
+
             // BitmapSource → SoftwareBitmap。OCR 要求 Bgra8 格式。
-            var software = await ToSoftwareBitmapAsync(source).ConfigureAwait(false);
+            var software = await ToSoftwareBitmapAsync(prepared).ConfigureAwait(false);
             if (software is null) return "";
 
             // WinRT 的 IAsyncOperation 没有 ConfigureAwait，用 AsTask() 转成 Task。
@@ -90,6 +95,56 @@ public static class OcrService
         // GetSoftwareBitmapAsync 直接给 Bgra8 premultiplied，正好是 OCR 要的格式。
         return await decoder.GetSoftwareBitmapAsync(
             BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied).AsTask().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// v0.5.1 预处理：按需放大 + 对比度拉伸。
+    ///
+    /// 失败时**返回原图**而不是抛异常——宁可识别率低一点，也不能因为预处理把 OCR 搞挂。
+    /// 放大倍数与对比度阈值都在 <see cref="Hangline.Core.OcrPreprocess"/> 里，
+    /// 那边的规则有单元测试覆盖。
+    /// </summary>
+    private static BitmapSource Prepare(BitmapSource source)
+    {
+        try
+        {
+            BitmapSource current = source;
+
+            // 1) 放大
+            var scale = Hangline.Core.OcrPreprocess.SuggestedScale(
+                source.PixelWidth, source.PixelHeight);
+
+            if (scale > 1.0)
+            {
+                var factor = Math.Min(scale, Hangline.Core.OcrPreprocess.MaxUpscale);
+                current = new TransformedBitmap(source,
+                    new System.Windows.Media.ScaleTransform(factor, factor));
+                Log.Debug($"OCR 预处理：放大 {factor:F2}x → {current.PixelWidth}x{current.PixelHeight}");
+            }
+
+            // 2) 对比度拉伸：BGRA 字节数组往返
+            var converted = new FormatConvertedBitmap(
+                current, System.Windows.Media.PixelFormats.Bgra32, null, 0);
+            var w = converted.PixelWidth;
+            var h = converted.PixelHeight;
+            if (w <= 0 || h <= 0) return current;
+
+            var stride = w * 4;
+            var pixels = new byte[stride * h];
+            converted.CopyPixels(pixels, stride, 0);
+
+            Hangline.Core.OcrPreprocess.StretchContrast(pixels, w, h);
+
+            var result = BitmapSource.Create(
+                w, h, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, stride);
+            result.Freeze();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"OCR 预处理失败，回退原图：{ex.GetType().Name}");
+            return source;
+        }
     }
 
     /// <summary>
