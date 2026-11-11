@@ -157,6 +157,10 @@ public static class WindowSniffer
             var rootBounds = GetBoundsOr(root, default);
             var preferWholeWindow = IsInEdgeBand(rootBounds, point, edgeBand);
 
+            // 记住「顶层窗口」句柄：后面裁剪子窗口矩形时以它为界。
+            // 下钻会把 root 改成子窗口，所以必须在下钻前存下来。
+            var topRoot = root;
+
             if (!preferWholeWindow)
             {
                 var descended = DescendToDeepestChild(root, point, (uint)selfProcessId);
@@ -178,6 +182,42 @@ public static class WindowSniffer
             {
                 LastRejectReason = "取窗口边界失败";
                 return null;
+            }
+
+            // ⚠ v0.5.3 修复：子窗口矩形必须**裁剪进顶层窗口的可见范围**。
+            //
+            // 实测问题（截图可见）：资源管理器里悬停到文件列表时，探到的
+            // DirectUIHWND 报 717x426，比窗口本身还宽——框伸到桌面上没有软件的空白处去了。
+            // 原因是 Win32 里子窗口的 GetWindowRect 报的是它**自己的**矩形，
+            // 而某些 DirectUI / 自绘容器会报一个比父窗口更大的"逻辑内容区"
+            // （它们在内部用滚动/虚拟化布局，内容可以比可视区大）。
+            //
+            // 用户看到的是"框到了一个根本没东西的地方"，这比不框更糟。
+            // 所以一律取子窗口矩形与顶层窗口矩形的**交集**。
+            // 交集为空说明子窗口完全在窗口外（已滚出可视区、或报了个离谱值），
+            // 退回顶层窗口的整框。
+            var topBounds = GetBoundsOr(topRoot, default);
+            if (topBounds.Right > topBounds.Left && topBounds.Bottom > topBounds.Top)
+            {
+                var clamped = Intersect(rect, topBounds);
+                if (clamped.Right > clamped.Left && clamped.Bottom > clamped.Top)
+                {
+                    if (clamped.Left != rect.Left || clamped.Top != rect.Top ||
+                        clamped.Right != rect.Right || clamped.Bottom != rect.Bottom)
+                    {
+                        Log.Debug($"嗅探：子窗口矩形 {rect.Left},{rect.Top} {rect.Right - rect.Left}x{rect.Bottom - rect.Top} " +
+                                  $"超出顶层窗口，已裁剪为 {clamped.Left},{clamped.Top} {clamped.Right - clamped.Left}x{clamped.Bottom - clamped.Top}");
+                    }
+                    rect = clamped;
+                }
+                else
+                {
+                    Log.Debug($"嗅探：子窗口完全落在顶层窗口外，退回顶层窗口整框");
+                    rect = topBounds;
+                    className = GetClassNameString(topRoot);
+                    title = GetWindowTextString(topRoot);
+                    LastClassName = className;
+                }
             }
 
             var w = rect.Right - rect.Left;
@@ -205,7 +245,25 @@ public static class WindowSniffer
     }
 
     /// <summary>
-    /// 窗口的「边缘带」宽度（物理像素）。
+    /// 两个矩形的交集。无交集时返回一个宽或高 &lt;= 0 的退化矩形（调用方据此判断）。
+    ///
+    /// 用途：把子窗口矩形裁进顶层窗口的可见范围。
+    /// 某些 DirectUI / 自绘容器会把子窗口报成比父窗口更大（内部虚拟滚动的内容区），
+    /// 不裁剪的话框会伸到窗口外的桌面空白处。
+    /// </summary>
+    private static RECT Intersect(RECT a, RECT b)
+    {
+        return new RECT
+        {
+            Left = Math.Max(a.Left, b.Left),
+            Top = Math.Max(a.Top, b.Top),
+            Right = Math.Min(a.Right, b.Right),
+            Bottom = Math.Min(a.Bottom, b.Bottom),
+        };
+    }
+
+    /// <summary>
+    /// 取窗口的「边缘带」宽度（物理像素）。
     ///
     /// 光标落在距窗口边界这么近的范围内时，判定用户想框**整个窗口**而不下钻。
     /// 取 32px：足够覆盖标题栏高度（Win11 约 32px）与常见边框，
