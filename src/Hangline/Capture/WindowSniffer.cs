@@ -53,6 +53,15 @@ public static class WindowSniffer
     private const int MinSizePx = 24;
 
     /// <summary>
+    /// 子窗口下钻的最大层数（v0.5.2）。
+    ///
+    /// 典型窗口树：顶层 → 容器 → 面板 → 控件，3~5 层就到底了。
+    /// 给到 8 是防御性的：某些宿主（浏览器、Electron）会嵌套很多层包装窗口，
+    /// 但再深也不会有意义；同时这个上限保证异常窗口树不会让枚举死循环。
+    /// </summary>
+    private const int MaxDescendDepth = 8;
+
+    /// <summary>
     /// 命中面积超过整屏这个比例就当没命中。
     ///
     /// **v0.5.1 从 0.8 放宽到 0.99**：原来 80% 的阈值把「最大化的正常窗口」
@@ -136,6 +145,21 @@ public static class WindowSniffer
                 return null;
             }
 
+            // v0.5.2 逐层下钻：QQ 的框选能贴到「窗口里的一块区域」而不是整个窗口，
+            // 靠的就是 FindDomodalChildren 这类子窗口枚举。我们这里做同样的事——
+            // 从根窗口往下，找**最深的、包含光标的、尺寸仍可用的**子窗口。
+            //
+            // 为什么要下钻：只给顶层窗口时，框住的是整个记事本/浏览器，
+            // 而用户往往想框"编辑器正文""某个面板"。QQ 的手感差别主要来自这一层。
+            var descended = DescendToDeepestChild(root, point, (uint)selfProcessId);
+            if (descended != IntPtr.Zero)
+            {
+                root = descended;
+                className = GetClassNameString(root);
+                title = GetWindowTextString(root);
+                LastClassName = className;
+            }
+
             if (!TryGetVisibleBounds(root, out var rect))
             {
                 LastRejectReason = "取窗口边界失败";
@@ -171,6 +195,97 @@ public static class WindowSniffer
             return null;
         }
     }
+
+    /// <summary>
+    /// 从 <paramref name="root"/> 往下逐层找**最深的、包含该点、尺寸仍可用**的子窗口。
+    ///
+    /// 这是 QQ 截图手感的关键一层：只框顶层窗口时，光标悬停在记事本里框住的是整个记事本；
+    /// 逐层下钻后能框到编辑器正文区、某个按钮、某个面板。
+    ///
+    /// 算法：每层用 <c>EnumChildWindows</c> 遍历直接子窗口，
+    /// 找第一个「可见 + 包含该点 + 尺寸 >= MinSizePx」的，然后进到它里面再找一层。
+    /// 一直走到没有更深的候选为止。
+    ///
+    /// 三条防呆（都是从"框错比不框更糟"出发的）：
+    /// 1. **必须有界**：最多下钻 <see cref="MaxDescendDepth"/> 层，防止异常窗口树死循环；
+    /// 2. **尺寸不能变小到不可用**：子窗口小于 <see cref="MinSizePx"/> 就不下钻，
+    ///    否则会框到 1px 的分隔条上；
+    /// 3. **面积不能反而变大**：子窗口若比父窗口还大（某些自绘宿主会这样报），
+    ///    采信它等于把框放大，宁可不钻。
+    /// </summary>
+    /// <returns>最深的可用子窗口；没有则 <see cref="IntPtr.Zero"/>。</returns>
+    private static IntPtr DescendToDeepestChild(IntPtr root, POINT point, uint selfProcessId)
+    {
+        var current = root;
+        if (!TryGetVisibleBounds(current, out var currentRect)) return IntPtr.Zero;
+
+        for (var depth = 0; depth < MaxDescendDepth; depth++)
+        {
+            var next = FindContainingChild(current, point, selfProcessId, currentRect);
+            if (next == IntPtr.Zero) break;
+
+            current = next;
+            currentRect = GetBoundsOr(next, currentRect);
+        }
+
+        // 一层都没钻下去就返回 Zero（调用方据此保留原 root）
+        return current == root ? IntPtr.Zero : current;
+    }
+
+    /// <summary>
+    /// 在 <paramref name="parent"/> 的**直接子窗口**里找第一个满足条件的。
+    /// 条件：可见、属于别的进程、包含该点、尺寸 >= MinSizePx、且不比父窗口大。
+    /// </summary>
+    private static IntPtr FindContainingChild(
+        IntPtr parent, POINT point, uint selfProcessId, RECT parentRect)
+    {
+        var found = IntPtr.Zero;
+        var parentArea = (long)(parentRect.Right - parentRect.Left) * (parentRect.Bottom - parentRect.Top);
+
+        // EnumChildWindows 的回调里不能直接 return，用一个闭包变量记结果。
+        // 注意：回调返回 false 会**终止枚举**，这里用 true + 提前记录来"停下"。
+        EnumChildProc callback = (child, _) =>
+        {
+            if (found != IntPtr.Zero) return false;   // 已找到，停止枚举
+
+            if (!IsWindowVisible(child)) return true;
+
+            GetWindowThreadProcessId(child, out var pid);
+            if (pid == selfProcessId) return true;
+
+            if (!TryGetVisibleBounds(child, out var r)) return true;
+
+            // 必须包含光标
+            if (point.X < r.Left || point.X >= r.Right) return true;
+            if (point.Y < r.Top || point.Y >= r.Bottom) return true;
+
+            var w = r.Right - r.Left;
+            var h = r.Bottom - r.Top;
+            if (w < MinSizePx || h < MinSizePx) return true;
+
+            // 子窗口不能比父窗口大（某些自绘宿主会把子窗口报成整屏）
+            var area = (long)w * h;
+            if (parentArea > 0 && area > parentArea) return true;
+
+            found = child;
+            return false;
+        };
+
+        try
+        {
+            EnumChildWindows(parent, callback, IntPtr.Zero);
+        }
+        catch
+        {
+            // 枚举失败就当没有子窗口，退回父窗口
+        }
+
+        return found;
+    }
+
+    /// <summary>取窗口边界；拿不到就沿用调用方给的兜底值。</summary>
+    private static RECT GetBoundsOr(IntPtr hwnd, RECT fallback)
+        => TryGetVisibleBounds(hwnd, out var r) ? r : fallback;
 
     /// <summary>
     /// 从 (<paramref name="point"/>) 命中处开始，按 Z 序**向下**找第一个不属于
@@ -334,6 +449,7 @@ public static class WindowSniffer
     {
         rect = default;
 
+        // 路径 1：DWM 扩展边框（物理像素，且不含阴影）。顶层窗口走这条。
         const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
         var hr = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var dwmRect,
             Marshal.SizeOf<RECT>());
@@ -344,8 +460,69 @@ public static class WindowSniffer
             return true;
         }
 
-        if (!GetWindowRect(hwnd, out rect)) return false;
+        // 路径 2：GetWindowRect + DPI 换算。
+        // 子窗口（如 Chromium 的 Chrome_RenderWidgetHostHWND）DWM 不管，路径 1 会失败；
+        // 而 GetWindowRect 对子窗口可能返回**逻辑像素**，必须换算回物理像素，
+        // 否则框会小一圈、位置偏（125% 机器上肉眼可见）。
+        if (!GetWindowRect(hwnd, out var raw)) return false;
+        if (raw.Right <= raw.Left || raw.Bottom <= raw.Top) return false;
+
+        rect = ScaleRectToPhysical(hwnd, raw);
         return rect.Right > rect.Left && rect.Bottom > rect.Top;
+    }
+
+    /// <summary>
+    /// 把 GetWindowRect 的结果换算成物理像素。
+    ///
+    /// 用该窗口所在显示器的实际缩放比（GetDpiForWindow / 96）。
+    /// 比值为 1（100% 缩放）时原样返回——最常见也最安全的情况，不做任何改动。
+    /// </summary>
+    private static RECT ScaleRectToPhysical(IntPtr hwnd, RECT rect)
+    {
+        try
+        {
+            var scale = GetWindowDpiScale(hwnd);
+            if (!(scale > 1.0)) return rect;
+
+            return new RECT
+            {
+                Left = (int)Math.Round(rect.Left * scale),
+                Top = (int)Math.Round(rect.Top * scale),
+                Right = (int)Math.Round(rect.Right * scale),
+                Bottom = (int)Math.Round(rect.Bottom * scale),
+            };
+        }
+        catch
+        {
+            // 换算失败用原值：宁可坐标可能偏，也不能因为换算把嗅探整个干掉
+            return rect;
+        }
+    }
+
+    /// <summary>
+    /// 取窗口所在显示器的 DPI 缩放比（1.0 = 100%，1.25 = 125%）。
+    /// 优先 GetDpiForWindow；拿不到用物理屏宽 / 逻辑屏宽推算；都不行返回 1.0。
+    /// </summary>
+    private static double GetWindowDpiScale(IntPtr hwnd)
+    {
+        try
+        {
+            var dpi = GetDpiForWindow(hwnd);
+            if (dpi > 0) return dpi / 96.0;
+        }
+        catch
+        {
+            // 老系统没有 GetDpiForWindow
+        }
+
+        var (physW, _) = GetPhysicalScreenSize();
+        var logicalW = GetSystemMetrics(SM_CXSCREEN);
+        if (physW > 0 && logicalW > 0 && physW != logicalW)
+        {
+            return (double)physW / logicalW;
+        }
+
+        return 1.0;
     }
 
     private static string GetClassNameString(IntPtr hwnd)
@@ -452,6 +629,17 @@ public static class WindowSniffer
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
+
+    /// <summary>EnumChildWindows 的回调签名。</summary>
+    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
+
+    /// <summary>遍历某窗口的**直接子窗口**（不递归）。返回 false 终止枚举。</summary>
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
+
+    /// <summary>取窗口的 DPI（Win10 1607+）。96 = 100%，120 = 125%。</summary>
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
