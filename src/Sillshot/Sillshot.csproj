@@ -1,0 +1,35 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Sillshot</AssemblyName>
+    <RootNamespace>Sillshot</RootNamespace>
+    <Version>1.0.0</Version>
+    <!-- exe 鏂囦欢鏈韩銆佷换鍔＄鐞嗗櫒銆佹爣棰樻爮閮界敤杩欎竴鏋氬浘鏍囥€?-->
+    <ApplicationIcon>Assets\Sillshot.ico</ApplicationIcon>
+    <!-- WFO0003锛歐inForms 鍒嗘瀽鍣ㄥ缓璁妸 DPI 鎰熺煡浠?app.manifest 鎸埌
+         Application.SetHighDpiMode銆傛湰搴旂敤鏄?WPF锛圵inForms 浠呯敤浜庢墭鐩橀€氱煡鍥炬爣锛夛紝
+         PerMonitorV2 蹇呴』鐢辨竻鍗曞０鏄庯紝璇ュ缓璁笉閫傜敤銆?-->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WPF 涓轰富銆乄inForms 鍙敤浜庢墭鐩樺浘鏍囥€傜Щ闄?WinForms 鐨勫叏灞€ using锛圫DK 鍦?         UseWindowsForms=true 鏃朵細鏃犳潯浠朵笅鍙戯級锛屽惁鍒?Application/MessageBox/Point/Color
+         浼氫笌 System.Windows.* 鐨勫悓鍚嶇被鍨嬪啿绐併€俆rayIcon.cs 宸叉樉寮?using 杩欎袱涓懡鍚嶇┖闂淬€?-->
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Sillshot.Core\Sillshot.Core.csproj" />
+  </ItemGroup>
+</Project>
+
+
+
+

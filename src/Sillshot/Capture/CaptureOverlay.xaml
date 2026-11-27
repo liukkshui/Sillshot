@@ -1,0 +1,23 @@
+<Window x:Class="Sillshot.Capture.CaptureOverlay"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize" Cursor="Cross"
+        Title="截图" UseLayoutRounding="False" SnapsToDevicePixels="False">
+    <Grid x:Name="Root">
+        <!-- 冻结帧按 1:1 铺满：窗口宽度取 PixelWidth / scale DIP，所以这里的 Fill 实际不缩放。
+             NearestNeighbor 只是防止 DPI 换算出现亚像素误差时被插值糊掉。 -->
+        <Image x:Name="Frozen" Stretch="Fill"
+               RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+        <Canvas>
+            <!-- 暗幕：只在框选时压暗未选区，浓度刻意很淡（0x24 约 14%），
+                 保证用户仍能清楚看到屏幕内容再决定截哪里。 -->
+            <Path x:Name="Dim" Fill="#24000000"/>
+            <Rectangle x:Name="Sel" Stroke="White" StrokeThickness="1.5" Visibility="Collapsed"/>
+            <Border x:Name="SizeTag" Background="#CC000000" CornerRadius="4" Padding="6,2"
+                    Visibility="Collapsed">
+                <TextBlock x:Name="SizeText" Foreground="White" FontSize="11"/>
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

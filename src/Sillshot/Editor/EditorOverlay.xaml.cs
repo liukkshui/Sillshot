@@ -1,0 +1,579 @@
+namespace Sillshot.Editor;
+
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using Sillshot.Core;
+using Sillshot.Diagnostics;
+using Sillshot.Services;
+
+/// <summary>编辑器当前选中的标注工具。</summary>
+public enum EditorTool
+{
+    None,
+    Rect,
+    Arrow,
+    Pen,
+    Mosaic,
+    Text,
+}
+
+/// <summary>
+/// 截图后的全屏编辑器（v0.3.2 微信风格）。
+///
+/// 与上一版「右下角悬浮窗」的区别：
+/// - **全屏铺开**，图片等比放大到整个屏幕，一进来就能画；
+/// - 底部一条工具条（图标 + 颜色 + ✓/✗），不在图上挡东西；
+/// - 马赛克是**涂抹式**：选马赛克后按住鼠标涂，涂过的地方才块化；
+/// - 六种颜色可选，新画的标注用当前颜色。
+///
+/// 所有标注都是**指令对象**（<see cref="Annotation"/>），存进 <see cref="UndoStack{T}"/>；
+/// 确认时把原图 + 全部标注烘焙成一张新位图返回。
+/// </summary>
+public partial class EditorOverlay : Window
+{
+    private readonly BitmapSource _source;
+    private readonly UndoStack<Annotation> _annotations = new();
+
+    private EditorTool _tool = EditorTool.None;
+    private BitmapSource? _result;
+
+    private Point _dragStart;
+    private bool _dragging;
+    private List<Vec2>? _penPoints;
+    private List<Vec2>? _mosaicPoints;
+
+    /// <summary>当前标注颜色（微信式色板）。</summary>
+    private Color _color = Color.FromRgb(0xED, 0x4B, 0x4B);
+
+    /// <summary>涂抹马赛克的笔刷半径（图像像素）。</summary>
+    private const double MosaicRadius = 14;
+
+    /// <summary>马赛克块大小（图像像素）。</summary>
+    private const int MosaicBlock = 9;
+
+    public EditorOverlay(BitmapSource shot)
+    {
+        InitializeComponent();
+        _source = shot;
+        Preview.Source = shot;
+
+        // 全屏：铺满鼠标所在显示器的工作区。
+        var wa = SystemParameters.WorkArea;
+        Left = wa.Left;
+        Top = wa.Top;
+        Width = wa.Width;
+        Height = wa.Height;
+
+        // 图片区域 = 整屏可用高度（底部给工具条让出约 110 DIP）。
+        CanvasHost.Margin = new Thickness(0, 0, 0, 0);
+        InkLayer.Width = wa.Width;
+        InkLayer.Height = wa.Height;
+        InkLayer.Background = Brushes.Transparent;
+
+        UpdateUndoButtons();
+        UpdateColorSelection();
+        SelectTool(EditorTool.Pen);   // 微信默认就是画笔
+
+        Loaded += (_, _) => { Activate(); Focus(); };
+        PreviewKeyDown += OnPreviewKeyDown;
+
+        InkLayer.MouseLeftButtonDown += OnInkDown;
+        InkLayer.MouseMove += OnInkMove;
+        InkLayer.MouseLeftButtonUp += OnInkUp;
+
+        if (!OcrService.IsAvailable)
+        {
+            BtnOcr.IsEnabled = false;
+            BtnOcr.ToolTip = "本机无 OCR 语言包";
+        }
+    }
+
+    /// <summary>模态显示；确认返回烘焙后的位图，取消返回 null。</summary>
+    public BitmapSource? ShowForEdit()
+    {
+        _result = null;
+        ShowDialog();
+        return _result;
+    }
+
+    /// <summary>当前标注数量（供验证读取）。</summary>
+    public int AnnotationCount => _annotations.Count;
+
+    /// <summary>当前颜色（供验证读取）。</summary>
+    public Color CurrentColor => _color;
+
+    // ---------------- 工具选择 ----------------
+
+    private void SelectTool(EditorTool tool)
+    {
+        _tool = tool;
+        SetToolButton(ToolRect, tool == EditorTool.Rect);
+        SetToolButton(ToolArrow, tool == EditorTool.Arrow);
+        SetToolButton(ToolPen, tool == EditorTool.Pen);
+        SetToolButton(ToolMosaic, tool == EditorTool.Mosaic);
+        SetToolButton(ToolText, tool == EditorTool.Text);
+
+        // 马赛克用十字光标更好涂；其它用默认箭头。
+        InkLayer.Cursor = tool == EditorTool.Mosaic ? Cursors.Cross : Cursors.Arrow;
+    }
+
+    private static void SetToolButton(Button b, bool active) =>
+        b.Background = active
+            ? new SolidColorBrush(Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF))
+            : Brushes.Transparent;
+
+    private void OnToolRect(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Rect);
+    private void OnToolArrow(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Arrow);
+    private void OnToolPen(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Pen);
+    private void OnToolMosaic(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Mosaic);
+    private void OnToolText(object sender, RoutedEventArgs e) => SelectTool(EditorTool.Text);
+
+    // ---------------- 颜色选择 ----------------
+
+    private void OnPickColorRed(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0xED, 0x4B, 0x4B));
+    private void OnPickColorOrange(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0xF5, 0xA6, 0x23));
+    private void OnPickColorYellow(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0xF7, 0xD0, 0x46));
+    private void OnPickColorGreen(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0x45, 0xC4, 0x6A));
+    private void OnPickColorBlue(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0x3E, 0x9B, 0xF0));
+    private void OnPickColorWhite(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0xF0, 0xF0, 0xF0));
+    private void OnPickColorBlack(object sender, MouseButtonEventArgs e) => SetColor(Color.FromRgb(0x1A, 0x1A, 0x1A));
+
+    private void SetColor(Color c)
+    {
+        _color = c;
+        UpdateColorSelection();
+    }
+
+    /// <summary>选中的色块加一圈白边高亮，其余淡边。</summary>
+    private void UpdateColorSelection()
+    {
+        var swatches = new (Border Box, Color Color)[]
+        {
+            (ColorRed, Color.FromRgb(0xED, 0x4B, 0x4B)),
+            (ColorOrange, Color.FromRgb(0xF5, 0xA6, 0x23)),
+            (ColorYellow, Color.FromRgb(0xF7, 0xD0, 0x46)),
+            (ColorGreen, Color.FromRgb(0x45, 0xC4, 0x6A)),
+            (ColorBlue, Color.FromRgb(0x3E, 0x9B, 0xF0)),
+            (ColorWhite, Color.FromRgb(0xF0, 0xF0, 0xF0)),
+            (ColorBlack, Color.FromRgb(0x1A, 0x1A, 0x1A)),
+        };
+
+        foreach (var (box, color) in swatches)
+        {
+            var selected = color == _color;
+            box.BorderThickness = new Thickness(selected ? 2 : 1);
+            box.BorderBrush = new SolidColorBrush(selected
+                ? Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
+            box.Width = box.Height = selected ? 22 : 20;
+        }
+    }
+
+    // ---------------- 坐标换算 ----------------
+
+    /// <summary>
+    /// 画布坐标 → 原图像素坐标。
+    /// 全屏时 Image 用 Uniform 居中显示，要先算图片实际的显示矩形（可能带黑边）。
+    /// </summary>
+    private Point ToSourcePixel(Point canvasPoint)
+    {
+        var (imgRect, _) = ImageDisplayRect();
+        if (imgRect.Width <= 0 || imgRect.Height <= 0) return canvasPoint;
+
+        var sx = _source.PixelWidth / imgRect.Width;
+        var sy = _source.PixelHeight / imgRect.Height;
+        return new Point((canvasPoint.X - imgRect.X) * sx, (canvasPoint.Y - imgRect.Y) * sy);
+    }
+
+    /// <summary>反方向：原图像素 → 画布坐标。</summary>
+    private Point ToCanvasPoint(double px, double py)
+    {
+        var (imgRect, _) = ImageDisplayRect();
+        var (sx, sy) = ScaleFactors();
+        return new Point(imgRect.X + px * sx, imgRect.Y + py * sy);
+    }
+
+    private (double sx, double sy) ScaleFactors()
+    {
+        var (imgRect, _) = ImageDisplayRect();
+        if (imgRect.Width <= 0 || imgRect.Height <= 0) return (1, 1);
+        return (_source.PixelWidth / imgRect.Width, _source.PixelHeight / imgRect.Height);
+    }
+
+    /// <summary>Image 在 Uniform 拉伸下的实际显示矩形（画布坐标），以及缩放比。</summary>
+    private (Rect Rect, double Scale) ImageDisplayRect()
+    {
+        var hostW = CanvasHost.ActualWidth > 0 ? CanvasHost.ActualWidth : CanvasHost.Width;
+        var hostH = CanvasHost.ActualHeight > 0 ? CanvasHost.ActualHeight : CanvasHost.Height;
+        if (hostW <= 0 || hostH <= 0) hostW = Width; hostH = Height;
+
+        var pw = _source.PixelWidth;
+        var ph = _source.PixelHeight;
+        if (pw <= 0 || ph <= 0) return (new Rect(0, 0, 0, 0), 1);
+
+        var scale = Math.Min(hostW / pw, hostH / ph);
+        var w = pw * scale;
+        var h = ph * scale;
+        var x = (hostW - w) / 2;
+        var y = (hostH - h) / 2;
+        return (new Rect(x, y, w, h), scale);
+    }
+
+    // ---------------- 绘制交互 ----------------
+
+    private void OnInkDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_tool == EditorTool.None) return;
+
+        var p = e.GetPosition(InkLayer);
+
+        if (_tool == EditorTool.Text)
+        {
+            PromptText(p);
+            e.Handled = true;
+            return;
+        }
+
+        _dragStart = p;
+        _dragging = true;
+
+        if (_tool == EditorTool.Pen)
+        {
+            var sp = ToSourcePixel(p);
+            _penPoints = new List<Vec2> { new(sp.X, sp.Y) };
+        }
+        else if (_tool == EditorTool.Mosaic)
+        {
+            var sp = ToSourcePixel(p);
+            _mosaicPoints = new List<Vec2> { new(sp.X, sp.Y) };
+        }
+
+        InkLayer.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnInkMove(object sender, MouseEventArgs e)
+    {
+        if (!_dragging) return;
+        var p = e.GetPosition(InkLayer);
+
+        if (_tool == EditorTool.Pen && _penPoints is not null)
+        {
+            var sp = ToSourcePixel(p);
+            _penPoints.Add(new Vec2(sp.X, sp.Y));
+            RedrawInk(_penPoints, null);
+            return;
+        }
+
+        if (_tool == EditorTool.Mosaic && _mosaicPoints is not null)
+        {
+            var sp = ToSourcePixel(p);
+            _mosaicPoints.Add(new Vec2(sp.X, sp.Y));
+            RedrawInk(null, null, _mosaicPoints);
+            return;
+        }
+
+        RedrawInk(null, p);
+    }
+
+    private void OnInkUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        if (InkLayer.IsMouseCaptured) InkLayer.ReleaseMouseCapture();
+
+        var end = e.GetPosition(InkLayer);
+        var startPx = ToSourcePixel(_dragStart);
+        var endPx = ToSourcePixel(end);
+
+        switch (_tool)
+        {
+            case EditorTool.Rect:
+                PushIfMeaningful(new RectAnnotation(RectFrom(startPx, endPx), _color));
+                break;
+
+            case EditorTool.Arrow:
+                PushIfMeaningful(new ArrowAnnotation(startPx, endPx, _color));
+                break;
+
+            case EditorTool.Pen:
+                if (_penPoints is { Count: > 1 })
+                {
+                    PushIfMeaningful(new StrokeAnnotation(_penPoints.ToList(), _color));
+                }
+                _penPoints = null;
+                break;
+
+            case EditorTool.Mosaic:
+                if (_mosaicPoints is { Count: > 0 })
+                {
+                    _annotations.Push(new MosaicAnnotation(_mosaicPoints.ToList(), MosaicRadius, MosaicBlock));
+                    UpdateUndoButtons();
+                }
+                _mosaicPoints = null;
+                break;
+        }
+
+        RedrawInk(null, null);
+    }
+
+    private static Rect RectFrom(Point a, Point b) =>
+        new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+
+    private void PushIfMeaningful(Annotation a)
+    {
+        if (a.Bounds.Width < 3 || a.Bounds.Height < 3) return;
+        _annotations.Push(a);
+        UpdateUndoButtons();
+    }
+
+    // ---------------- 文字工具 ----------------
+
+    private void PromptText(Point canvasPoint)
+    {
+        var box = new TextBox
+        {
+            Width = Math.Min(400, Math.Max(120, CanvasHost.Width - canvasPoint.X - 20)),
+            FontSize = 18,
+            Padding = new Thickness(4),
+            Background = Brushes.White,
+            Foreground = new SolidColorBrush(_color),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Gray,
+        };
+        Canvas.SetLeft(box, Math.Max(0, canvasPoint.X));
+        Canvas.SetTop(box, Math.Max(0, canvasPoint.Y));
+        InkLayer.Children.Add(box);
+        box.Focus();
+
+        void Commit()
+        {
+            var text = box.Text.Trim();
+            InkLayer.Children.Remove(box);
+            if (text.Length == 0) return;
+
+            var sp = ToSourcePixel(canvasPoint);
+            _annotations.Push(new TextAnnotation(text, sp.X, sp.Y, 20, _color));
+            UpdateUndoButtons();
+            RedrawInk(null, null);
+        }
+
+        box.KeyDown += (_, ev) =>
+        {
+            if (ev.Key == Key.Enter) { Commit(); ev.Handled = true; }
+            else if (ev.Key == Key.Escape) { InkLayer.Children.Remove(box); ev.Handled = true; }
+        };
+        box.LostFocus += (_, _) => Commit();
+    }
+
+    // ---------------- 绘制 ----------------
+
+    private void RedrawInk(List<Vec2>? tentativePen, Point? tentativeEnd, List<Vec2>? tentativeMosaic = null)
+    {
+        var keepTextBoxes = InkLayer.Children.OfType<TextBox>().ToList();
+        InkLayer.Children.Clear();
+        foreach (var tb in keepTextBoxes) InkLayer.Children.Add(tb);
+
+        var (imgRect, scale) = ImageDisplayRect();
+
+        // 已提交的标注
+        foreach (var a in _annotations.Snapshot())
+        {
+            a.Render(InkLayer, imgRect.X, imgRect.Y, scale);
+        }
+
+        // 矩形/箭头的拖动预览
+        if (_dragging && tentativeEnd is not null &&
+            (_tool == EditorTool.Rect || _tool == EditorTool.Arrow))
+        {
+            var rect = RectFrom(_dragStart, tentativeEnd.Value);
+            var preview = new Rectangle
+            {
+                Width = rect.Width,
+                Height = rect.Height,
+                Stroke = new SolidColorBrush(_color),
+                StrokeThickness = 1.5,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(preview, rect.X);
+            Canvas.SetTop(preview, rect.Y);
+            InkLayer.Children.Add(preview);
+        }
+
+        // 画笔预览
+        if (_dragging && _tool == EditorTool.Pen && tentativePen is { Count: > 1 })
+        {
+            var sp = StrokePoints.Simplify(tentativePen, 4.0);
+            var poly = new Polyline
+            {
+                Stroke = new SolidColorBrush(_color),
+                StrokeThickness = 3,
+                StrokeLineJoin = PenLineJoin.Round,
+                IsHitTestVisible = false,
+            };
+            foreach (var pt in sp)
+            {
+                var c = ToCanvasPoint(pt.X, pt.Y);
+                poly.Points.Add(c);
+            }
+            InkLayer.Children.Add(poly);
+        }
+
+        // 马赛克预览：把涂过的块半透明地盖上去，让用户看到涂到哪了
+        if (_dragging && _tool == EditorTool.Mosaic && tentativeMosaic is { Count: > 0 })
+        {
+            var brush = MosaicBrush.ComputeTiles(tentativeMosaic, MosaicRadius, MosaicBlock);
+            foreach (var t in brush.Tiles)
+            {
+                var r = new Rectangle
+                {
+                    Width = t.Width * scale,
+                    Height = t.Height * scale,
+                    Fill = new SolidColorBrush(Color.FromArgb(0x99, 0x88, 0x88, 0x88)),
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(r, imgRect.X + t.X * scale);
+                Canvas.SetTop(r, imgRect.Y + t.Y * scale);
+                InkLayer.Children.Add(r);
+            }
+        }
+    }
+
+    // ---------------- 撤销 / 重做 ----------------
+
+    private void OnUndo(object sender, RoutedEventArgs e)
+    {
+        _annotations.Undo();
+        UpdateUndoButtons();
+        RedrawInk(null, null);
+    }
+
+    private void OnRedo(object sender, RoutedEventArgs e)
+    {
+        _annotations.Redo();
+        UpdateUndoButtons();
+        RedrawInk(null, null);
+    }
+
+    private void UpdateUndoButtons()
+    {
+        BtnUndo.IsEnabled = _annotations.CanUndo;
+        BtnRedo.IsEnabled = _annotations.CanRedo;
+    }
+
+    // ---------------- OCR ----------------
+
+    private async void OnOcr(object sender, RoutedEventArgs e)
+    {
+        if (!OcrService.IsAvailable) return;
+
+        try
+        {
+            Status.Text = "识别中…";
+            var text = await OcrService.RecognizeAsync(_source);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                Status.Text = "没识别到文字";
+                return;
+            }
+
+            Status.Text = $"已识别 {text.Length} 字（已复制到剪贴板）";
+            try { Clipboard.SetText(text); } catch { /* 剪贴板被占用不是错误 */ }
+
+            // 结果也用一个小窗展示，方便用户挑一部分复制。
+            var dlg = new Window
+            {
+                Title = "识别结果",
+                Width = 560,
+                Height = 380,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                Content = new TextBox
+                {
+                    Text = text,
+                    IsReadOnly = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    AcceptsReturn = true,
+                    Padding = new Thickness(8),
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                },
+            };
+            dlg.Show();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("编辑器 OCR 失败", ex);
+            Status.Text = "识别失败";
+        }
+    }
+
+    // ---------------- 确认 / 取消 ----------------
+
+    private void OnConfirm(object sender, RoutedEventArgs e) => Confirm();
+    private void OnCancel(object sender, RoutedEventArgs e) => Cancel();
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox) return;
+
+        if (e.Key == Key.Escape) { Cancel(); e.Handled = true; }
+        else if (e.Key == Key.Enter) { Confirm(); e.Handled = true; }
+        else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control) { OnUndo(null!, null!); e.Handled = true; }
+        else if (e.Key == Key.Y && Keyboard.Modifiers == ModifierKeys.Control) { OnRedo(null!, null!); e.Handled = true; }
+    }
+
+    /// <summary>
+    /// 编辑确认后，输出图整体缩到 **70%**（v0.4.0 用户要求「缩小 30%」）。
+    /// 缩放用 TransformedBitmap，一次变换完成，不走重复重采样。
+    /// </summary>
+    private const double OutputScale = 0.70;
+
+    private void Confirm()
+    {
+        try
+        {
+            var baked = _annotations.Count == 0
+                ? _source
+                : AnnotationRenderer.Bake(_source, _annotations.Snapshot());
+
+            _result = ScaleDown(baked, OutputScale);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("烘焙标注失败，改用原图", ex);
+            // 退回原图时也要按同样的比例缩放，保证「确认」的输出尺寸始终一致。
+            try { _result = ScaleDown(_source, OutputScale); }
+            catch { _result = _source; }
+        }
+        Close();
+    }
+
+    /// <summary>
+    /// 把位图等比缩到 <paramref name="scale"/>（0.70 = 缩到 70%）。
+    /// scale 非法（<=0 或 >=1 时原样返回，避免放大或除零）。
+    /// </summary>
+    private static BitmapSource ScaleDown(BitmapSource src, double scale)
+    {
+        if (!(scale > 0) || scale >= 1.0) return src;
+
+        // 极小图缩完可能不足 1 像素，TransformedBitmap 会得到 0 宽而抛，先兜住。
+        var targetW = (int)Math.Round(src.PixelWidth * scale);
+        var targetH = (int)Math.Round(src.PixelHeight * scale);
+        if (targetW < 1 || targetH < 1) return src;
+
+        var transformed = new TransformedBitmap(src, new ScaleTransform(scale, scale));
+        transformed.Freeze();
+        return transformed;
+    }
+
+    private void Cancel()
+    {
+        _result = null;
+        Close();
+    }
+}
